@@ -13,10 +13,25 @@ from grid import YeeGrid3D
 
 
 def total_energy(grid: YeeGrid3D, constitutive: BornInfeldConstitutive) -> float:
-    """Полная электромагнитная энергия в расчётном объёме (Дж)."""
-    u_density = constitutive.energy_density_at_centers(grid)
+    """
+    Полная электромагнитная энергия в расчётном объёме (Дж) с синхронизацией
+    магнитного поля по времени: B^n = 0.5 * (B^{n-1/2} + B^{n+1/2}) = B^{n-1/2} - 0.5 * dt * curl(E^n).
+    """
+    curlEx, curlEy, curlEz = grid.curl_E()
+    half_dt = 0.5 * grid.dt
+
+    orig_Bx, orig_By, orig_Bz = grid.Bx, grid.By, grid.Bz
+    try:
+        grid.Bx = orig_Bx - half_dt * curlEx
+        grid.By = orig_By - half_dt * curlEy
+        grid.Bz = orig_Bz - half_dt * curlEz
+        u_density = constitutive.energy_density_at_centers(grid)
+    finally:
+        grid.Bx, grid.By, grid.Bz = orig_Bx, orig_By, orig_Bz
+
     cell_volume = grid.dx * grid.dy * grid.dz
     return float(np.sum(u_density) * cell_volume)
+
 
 
 def max_divergences(grid: YeeGrid3D) -> tuple[float, float]:

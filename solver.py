@@ -47,7 +47,9 @@ def init_plane_wave(
 
     wavelength_m = wavelength_cells * grid.dz
     k = 2.0 * np.pi / wavelength_m
-    omega = C_LIGHT * k
+    # Точная сеточная частота моды Yee (исключает паразитную встречную волну при старте)
+    omega = (2.0 / grid.dt) * float(np.arcsin(grid.cfl * np.sin(0.5 * k * grid.dz)))
+
 
     # Координаты узлов на сетке Yee вдоль оси z
     z_idx = np.arange(grid.nz, dtype=np.float64)

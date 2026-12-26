@@ -100,18 +100,6 @@ if run_clicked:
     energy_0 = total_energy(grid, const)
     divB_0, divD_0 = max_divergences(grid)
 
-    progress_bar = st.progress(0, text="Выполняется 3D FDTD расчёт...")
-
-    def _on_progress(step: int, total: int) -> None:
-        if step % max(1, total // 20) == 0 or step == total:
-            progress_bar.progress(step / total, text=f"Шаг {step} / {total}")
-
-    history_profiles = solver.run(n_steps=n_steps, progress_callback=_on_progress)
-    progress_bar.empty()
-
-    energy_end = total_energy(grid, const)
-    divB_end, divD_end = max_divergences(grid)
-
     ix, iy = grid.nx // 2, grid.ny // 2
     cos_a = float(np.cos(np.deg2rad(pol_deg)))
     sin_a = float(np.sin(np.deg2rad(pol_deg)))
@@ -212,6 +200,16 @@ else:
                 name="c·By / E₀",
             )
         )
+        fig_1d.add_trace(
+            go.Scatter(
+                x=z_coords_fm,
+                y=(res["Bx"][mid, mid, :] * C_LIGHT) / res["E0"],
+                mode="lines",
+                line=dict(dash="dot"),
+                name="c·Bx / E₀",
+            )
+        )
+
         fig_1d.update_layout(
             title=f"Профиль полей вдоль оси z после {res['n_steps']} шагов (поляризация {res['pol_deg']}°)",
             xaxis_title="z (фм)",
@@ -221,10 +219,24 @@ else:
         st.plotly_chart(fig_1d, use_container_width=True)
 
     with tab2:
-        field_choice = st.radio(
-            "Компонента для 2D-среза", options=["Ex", "Ey", "Bx", "By"], horizontal=True
-        )
-        slice_2d = res[field_choice][:, mid, :].T
+        col_c1, col_c2 = st.columns([2, 1])
+        with col_c1:
+            field_choice = st.radio(
+                "Компонента для 2D-среза", options=["Ex", "Ey", "Bx", "By"], horizontal=True
+            )
+        with col_c2:
+            normalize_2d = st.checkbox("Нормировать на амплитуду волны (E₀ или B₀)", value=False)
+
+        raw_slice = res[field_choice][:, mid, :].T
+        if normalize_2d:
+            scale = res["E0"] if field_choice.startswith("E") else (res["E0"] / C_LIGHT)
+            slice_2d = raw_slice / scale
+            cbar_title = f"{field_choice} / {'E₀' if field_choice.startswith('E') else 'B₀'}"
+        else:
+            slice_2d = raw_slice
+            unit = "В/м" if field_choice.startswith("E") else "Тл"
+            cbar_title = f"{field_choice} ({unit})"
+
         fig_2d = go.Figure(
             data=go.Heatmap(
                 z=slice_2d,
@@ -232,6 +244,7 @@ else:
                 y=z_coords_fm,
                 colorscale="RdBu",
                 zmid=0.0,
+                colorbar=dict(title=cbar_title),
             )
         )
         fig_2d.update_layout(
@@ -241,6 +254,7 @@ else:
             height=460,
         )
         st.plotly_chart(fig_2d, use_container_width=True)
+
 
     with tab3:
         stride = 2 if N > 32 else 1

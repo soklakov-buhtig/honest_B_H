@@ -128,3 +128,31 @@ $$\nabla \cdot (\mu \mathbf{H}) = 0$$
 ## 7. Связь с прошлыми репозиториями
 
 Старые репозитории (`muon3d`, `muon3d_B_H`, `fork_to_gif`, `part_dyn`, `lepton-vortex-model`) остаются архивом. В них реализована эффективная скалярная модель порядка $\psi$ с энергией E1–E4; честных эволюционирующих $\mathbf E,\mathbf B,\mathbf H$ там не было. Из них можно брать идеи для UI, рендера и списков топологий, но не физическое ядро.
+
+---
+
+## 8. Ссылки на препринты серии (Zenodo)
+
+Теоретическая рамка и история развития программы:
+
+1. **Paper I (макроскопическая оптика гравитации):**
+   Soklakov A. V. *Gauge-Equivalent Optical-Force Representation of the Schwarzschild Metric via Isotropic Vacuum Fluctuations.* Zenodo, 2026.  
+   DOI: [10.5281/zenodo.23952160](https://doi.org/10.5281/zenodo.23952160)
+
+2. **Paper II (сдвиговая реология и галактики SPARC):**
+   Soklakov A. V. *Shear-Elastic Rheology of the Non-Fermionic Medium: A Zero-to-One Parameter Explanation of Galactic Rotation Curves Without Dark Matter Halos.* Zenodo, 2026.  
+   DOI: [10.5281/zenodo.24446953](https://doi.org/10.5281/zenodo.24446953)
+
+3. **Paper III (солитоны, Борн — Инфельд, двухмасштабная архитектура):**
+   Soklakov A. V. *Elastoplastic Soliton Dynamics of the Non-Fermionic Medium: Regularized Born–Infeld Vortices, Two-Scale Spin Architecture, and Particle Mass Spectrum.* Zenodo, 2026.  
+   DOI: [10.5281/zenodo.24577167](https://doi.org/10.5281/zenodo.24577167)
+
+4. **Paper IV (динамика и эйлеровское выпучивание лептонов):**
+   Soklakov A. V. *Dynamic Topological Self-Organization and Euler-Buckling Generation of Heavy Leptons in an Elastoplastic Non-Fermionic Medium.* Zenodo, 2026.  
+   DOI: [10.5281/zenodo.24633888](https://doi.org/10.5281/zenodo.24633888)
+
+5. **Paper V (борромеев протон и корона):**
+   Soklakov A. V. *Three-Dimensional Borromean Proton Architecture, Scale-Invariant Magnetic Corona, and Unified Soliton Topology in an Elastoplastic Non-Fermionic Medium.* Zenodo, 2026.  
+   DOI: [10.5281/zenodo.24686835](https://doi.org/10.5281/zenodo.24686835)
+
+> Примечание: в текущих версиях препринтов III–V численная часть описана через скалярный порядковый параметр $\psi$ и эффективную энергию E1–E4; в настоящем репозитории реализуется векторная постановка $\mathbf E, \mathbf B, \mathbf H, \mathbf D$, и при расхождении приоритет имеет явно выписанная система уравнений из разделов 1–2.

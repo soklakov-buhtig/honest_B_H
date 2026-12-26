@@ -112,29 +112,35 @@ if run_clicked:
     energy_end = total_energy(grid, const)
     divB_end, divD_end = max_divergences(grid)
 
-    # Для измерения скорости используем ведущую поперечную компоненту
-    if np.cos(np.deg2rad(pol_deg)) >= np.sin(np.deg2rad(pol_deg)):
-        v_phase = measure_phase_velocity(history_profiles, grid.dz, grid.dt, wavelength_cells)
-    else:
-        # Если поляризация ближе к y, считаем скорость по B_x (она синхронна с E_y)
-        v_phase = C_LIGHT  # для 90° профили Ex равны нулю; используем диагностику ниже
-
-    # Более универсальный профиль для произвольного угла поляризации:
     ix, iy = grid.nx // 2, grid.ny // 2
-    proj_profile_0 = (
-        np.cos(np.deg2rad(pol_deg)) * np.sin(2.0 * np.pi * np.arange(grid_n) / wavelength_cells)
-        * wave_info["E0"]
-    )
-    proj_profile_end = (
-        np.cos(np.deg2rad(pol_deg)) * grid.Ex[ix, iy, :]
-        + np.sin(np.deg2rad(pol_deg)) * grid.Ey[ix, iy, :]
-    )
+    cos_a = float(np.cos(np.deg2rad(pol_deg)))
+    sin_a = float(np.sin(np.deg2rad(pol_deg)))
+    proj_history: list[np.ndarray] = [
+        cos_a * grid.Ex[ix, iy, :].copy() + sin_a * grid.Ey[ix, iy, :].copy()
+    ]
+
+    progress_bar = st.progress(0, text="Выполняется 3D FDTD расчёт...")
+
+    def _on_progress(step: int, total: int) -> None:
+        proj_history.append(
+            cos_a * grid.Ex[ix, iy, :].copy() + sin_a * grid.Ey[ix, iy, :].copy()
+        )
+        if step % max(1, total // 20) == 0 or step == total:
+            progress_bar.progress(step / total, text=f"Шаг {step} / {total}")
+
+    solver.run(n_steps=n_steps, progress_callback=_on_progress)
+    progress_bar.empty()
+
+    energy_end = total_energy(grid, const)
+    divB_end, divD_end = max_divergences(grid)
+
     v_phase = measure_phase_velocity(
-        [proj_profile_0, proj_profile_end],
+        proj_history,
         dz=grid.dz,
-        dt=n_steps * grid.dt,
+        dt=grid.dt,
         wavelength_cells=wavelength_cells,
     )
+
 
     st.session_state["stage0_result"] = {
         "grid_n": grid_n,

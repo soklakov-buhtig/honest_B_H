@@ -122,14 +122,28 @@ def check_grid_resolution_warnings(grid: YeeGrid3D) -> list[str]:
 
 
 def packet_energy_center_z(
-    grid: YeeGrid3D, constitutive: BornInfeldConstitutive
+    grid: YeeGrid3D,
+    constitutive: BornInfeldConstitutive,
+    background_B_T: tuple[float, float, float] | None = None,
 ) -> tuple[float, float]:
     """
-    Вычисляет z-координату центра масс энергии (в метрах) во внутренней области
+    Вычисляет z-координату центра масс энергии возмущения (в метрах) во внутренней области
     и долю энергии, приходящуюся на граничный слой шириной 2 ячейки у краёв interior.
+    Если задан однородный фон background_B_T, перед расчётом энергии он вычитается.
     Возвращает (z_cm_m, edge_energy_fraction).
     """
-    u_density = _synchronized_energy_density(grid, constitutive)
+    if background_B_T is not None:
+        orig_B = (grid.Bx, grid.By, grid.Bz)
+        try:
+            grid.Bx = orig_B[0] - float(background_B_T[0])
+            grid.By = orig_B[1] - float(background_B_T[1])
+            grid.Bz = orig_B[2] - float(background_B_T[2])
+            u_density = _synchronized_energy_density(grid, constitutive)
+        finally:
+            grid.Bx, grid.By, grid.Bz = orig_B
+    else:
+        u_density = _synchronized_energy_density(grid, constitutive)
+
     u_int = u_density[grid.interior_slice]
     total_u = float(np.sum(u_int))
     if total_u <= 0.0:
@@ -221,3 +235,45 @@ def measure_reference_reflection(
 
     refl_energy = total_energy(diff_grid, constitutive)
     return float(refl_energy / initial_interior_energy)
+
+
+
+def measure_standing_wave_frequency(
+    profiles: list[np.ndarray],
+    dt: float,
+    wavelength_cells: int,
+) -> float:
+    """
+    Измерение циклической частоты omega (рад/с) колебаний стоячей волны во времени
+    по проекции на основную пространственную моду sin(k * z) и линейной регрессии
+    набега фазы по пересечениям нуля.
+    """
+    if len(profiles) < 10:
+        raise ValueError("Для измерения частоты стоячей волны нужно минимум 10 временных шагов.")
+
+    nz = len(profiles[0])
+    mode_idx = nz // wavelength_cells
+    z_idx = np.arange(nz, dtype=np.float64)
+    sin_basis = np.sin(2.0 * np.pi * mode_idx * z_idx / nz)
+
+    # Временной ряд амплитуды стоячей волны A(t) ~ cos(omega * t)
+    amp_t = np.array([float(np.dot(prof, sin_basis)) for prof in profiles], dtype=np.float64)
+
+    # Находим моменты смены знака A(t) с линейной интерполяцией положения нуля
+    zero_times: list[float] = []
+    for n in range(len(amp_t) - 1):
+        a0, a1 = amp_t[n], amp_t[n + 1]
+        if a0 == 0.0:
+            zero_times.append(n * dt)
+        elif a0 * a1 < 0.0:
+            frac = abs(a0) / (abs(a0) + abs(a1))
+            zero_times.append((n + frac) * dt)
+
+    if len(zero_times) < 2:
+        raise ValueError("Недостаточно полупериодов колебаний для измерения частоты стоячей волны.")
+
+    # Каждый следующий ноль косинуса сдвинут по фазе на pi радиан
+    t_zeros = np.array(zero_times, dtype=np.float64)
+    phases = np.pi * np.arange(len(zero_times), dtype=np.float64)
+    omega_meas, _ = np.polyfit(t_zeros, phases, deg=1)
+    return float(omega_meas)

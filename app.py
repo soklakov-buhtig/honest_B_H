@@ -16,7 +16,10 @@ from constants import C_LIGHT, CFL_MAX_3D, E_INF
 from constitutive import BornInfeldConstitutive
 from diagnostics import (
     check_grid_resolution_warnings,
+    effective_core_radius,
+    field_extrema_in_interior,
     interior_energy,
+    magnetic_helicity_from_potential,
     max_divergences,
     measure_packet_group_velocity,
     measure_phase_velocity,
@@ -30,7 +33,9 @@ from solver import (
     init_plane_pulse,
     init_plane_wave,
     init_standing_wave,
+    init_toroidal_vortex,
 )
+
 
 st.set_page_config(
     page_title="honest_B_H — 3D Maxwell–Plebanski Solver (Stage 0–1)",
@@ -54,9 +59,11 @@ with st.sidebar:
             "Nonlinear standing wave",
             "Plane wave packet (1D-envelope)",
             "3D Gaussian wave packet",
+            "3D Toroidal-poloidal vortex",
         ],
         index=0,
     )
+
 
     default_bc_idx = 0 if scenario == "Linear plane wave" else 1
     boundary = st.selectbox(
@@ -105,8 +112,8 @@ with st.sidebar:
     st.header("3. Конституция L(F, G)")
     const_mode = st.radio(
         "Режим среды",
-        options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2)"],
-        index=1 if scenario == "Nonlinear standing wave" else 0,
+        options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2–3)"],
+        index=1 if scenario in ("Nonlinear standing wave", "3D Toroidal-poloidal vortex") else 0,
     )
     linear_limit = const_mode.startswith("Linear")
 
@@ -134,15 +141,43 @@ with st.sidebar:
             help="Создаёт сильный фон для проверки двулучепреломления при 0° (|| B_bg) и 90° (⊥ B_bg).",
         )
 
-    st.header("4. Параметры волны / пакета")
-    amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.3]
-    default_amp = 0.1 if scenario == "Nonlinear standing wave" else 1e-6
+    st.header("4. Параметры волны / вихря")
+    amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.35, 0.5, 0.995]
+    default_amp = (
+        0.35
+        if scenario == "3D Toroidal-poloidal vortex"
+        else (0.1 if scenario == "Nonlinear standing wave" else 1e-6)
+    )
     amp_ratio = st.select_slider(
-        "Относительная амплитуда E₀ / E_∞",
+        "Относительная амплитуда (E₀/E_∞ или cB₀/E_∞)",
         options=amp_options,
         value=default_amp,
     )
-    if scenario in ("Linear plane wave", "Nonlinear standing wave"):
+
+    if scenario == "3D Toroidal-poloidal vortex":
+        vortex_radius_cells = st.slider(
+            "Радиус ядра вихря R₀ (ячеек)", min_value=3.0, max_value=12.0, value=4.5, step=0.5
+        )
+        twist_kappa = st.slider(
+            "Параметр зацепления (крутка κ)", min_value=0.0, max_value=1.0, value=0.5, step=0.1
+        )
+        vortex_mode = st.radio(
+            "Тип 3D-вихря",
+            options=["Mixed EM vortex (G ≠ 0)", "Pure magnetic vortex (D⁰ = 0)"],
+            index=0,
+        )
+        wavelength_cells = 12
+        waist_cells = int(np.ceil(vortex_radius_cells))
+        pol_deg = 0
+        if boundary == "sponge":
+            min_clearance = int(np.ceil(3.0 * vortex_radius_cells)) + sponge_layers
+            half_grid = grid_n // 2
+            if half_grid < min_clearance:
+                st.warning(
+                    f"Зазор от центра ({half_grid} яч.) меньше рекомендуемого "
+                    f"3·R₀ + N_pad = {min_clearance} яч."
+                )
+    elif scenario in ("Linear plane wave", "Nonlinear standing wave"):
         valid_wavelengths = [w for w in [8, 12, 16, 32] if grid_n % w == 0]
         wavelength_cells = st.selectbox(
             "Длина волны λ (в ячейках Δz)",
@@ -150,6 +185,10 @@ with st.sidebar:
             index=len(valid_wavelengths) - 1 if len(valid_wavelengths) == 1 else 1,
         )
         waist_cells = wavelength_cells
+        vortex_radius_cells = 4.5
+        twist_kappa = 0.5
+        vortex_mode = "Mixed EM vortex (G ≠ 0)"
+        pol_deg = st.slider("Угол поляризации (градусы)", min_value=0, max_value=90, value=0, step=15)
     else:
         wavelength_cells = st.selectbox(
             "Несущая длина волны λ (ячеек)", options=[8, 10, 12, 16, 24], index=2
@@ -157,6 +196,9 @@ with st.sidebar:
         waist_cells = st.slider(
             "Полуширина пакета w₀ (ячеек)", min_value=3, max_value=20, value=6, step=1
         )
+        vortex_radius_cells = 4.5
+        twist_kappa = 0.5
+        vortex_mode = "Mixed EM vortex (G ≠ 0)"
         if boundary == "sponge":
             min_clearance = 3 * waist_cells + sponge_layers
             half_grid = grid_n // 2
@@ -165,8 +207,7 @@ with st.sidebar:
                     f"Зазор от центра ({half_grid} яч.) меньше рекомендуемого "
                     f"3·w₀ + N_pad = {min_clearance} яч. (хвост пакета касается слоя на старте)."
                 )
-
-    pol_deg = st.slider("Угол поляризации (градусы)", min_value=0, max_value=90, value=0, step=15)
+        pol_deg = st.slider("Угол поляризации (градусы)", min_value=0, max_value=90, value=0, step=15)
 
     run_clicked = st.button("▶ Run simulation", type="primary", use_container_width=True)
 
@@ -213,6 +254,15 @@ if run_clicked:
             wavelength_cells=wavelength_cells,
             background_B_T=bg_B_vec,
         )
+     elif scenario == "3D Toroidal-poloidal vortex":
+        wave_info = init_toroidal_vortex(
+            grid=grid,
+            constitutive=const,
+            amplitude_ratio=amp_ratio,
+            radius_fm=vortex_radius_cells * grid.dx_fm,
+            twist_kappa=twist_kappa,
+            include_electric=vortex_mode.startswith("Mixed"),
+        )
     else:
         wave_info = init_gaussian_packet(
             grid=grid,
@@ -226,6 +276,14 @@ if run_clicked:
 
     energy_0 = interior_energy(grid, const)
     energy_history: list[float] = [energy_0]
+    r_eff_0 = effective_core_radius(grid, const)
+    r_eff_history: list[float] = [r_eff_0]
+
+    helicity_0 = (
+        magnetic_helicity_from_potential(grid, *wave_info["A_edges"])
+        if "A_edges" in wave_info
+        else 0.0
+    )
 
     ix, iy = grid.nx // 2, grid.ny // 2
     cos_a = float(np.cos(pol_rad))
@@ -248,6 +306,7 @@ if run_clicked:
         )
         en_now = interior_energy(grid, const)
         energy_history.append(en_now)
+        r_eff_history.append(effective_core_radius(grid, const))
 
         # Отслеживаем центр масс строго до касания фронтом границы interior_slice
         if tracking_cm and is_packet:
@@ -265,6 +324,7 @@ if run_clicked:
 
     energy_end = energy_history[-1]
     divB_end, divD_end = max_divergences(grid)
+    extrema_end = field_extrema_in_interior(grid, const)
 
     if scenario == "Linear plane wave":
         v_meas = measure_phase_velocity(
@@ -280,12 +340,17 @@ if run_clicked:
         except ValueError:
             v_meas = float("nan")
         speed_label = "Относит. частота ω / ω_lin"
+    elif scenario == "3D Toroidal-poloidal vortex":
+        v_meas = float("nan")
+        speed_label = "Радиус ядра R_eff (фм)"
     else:
         if len(z_cm_history) >= 2:
             v_meas = measure_packet_group_velocity(z_cm_history, dt=grid.dt)
         else:
             v_meas = float("nan")
         speed_label = "Групповая скорость v_g / c"
+
+
 
     st.session_state["stage0_result"] = {
         "scenario": scenario,
@@ -306,6 +371,11 @@ if run_clicked:
         "energy_ratio": energy_end / max(energy_0, 1e-300),
         "energy_drift": abs(energy_end - energy_0) / max(energy_0, 1e-300),
         "energy_history": energy_history,
+        "r_eff_0": r_eff_0,
+        "r_eff_end": r_eff_history[-1],
+        "r_eff_history": r_eff_history,
+        "helicity_0": helicity_0,
+        "extrema_end": extrema_end,
         "divB_end": divB_end,
         "divD_end": divD_end,
         "Ex": grid.Ex.copy(),

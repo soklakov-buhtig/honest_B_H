@@ -26,7 +26,6 @@ class YeeGrid3D:
     Дивергенция B вычисляется в центрах ячеек (i + 1/2, j + 1/2, k + 1/2),
     дивергенция D — в целых узлах сетки (i, j, k).
     """
-
     def __init__(
         self,
         nx: int,
@@ -34,6 +33,10 @@ class YeeGrid3D:
         nz: int,
         box_size_fm: float,
         cfl: float = 0.5,
+        boundary: str = "periodic",
+        sponge_layers: int = 8,
+        sponge_gamma_dt: float = 0.8,
+        sponge_order: int = 3,
     ) -> None:
         if nx < 8 or ny < 8 or nz < 8:
             raise ValueError("Размер сетки должен быть не меньше 8 по каждой оси.")
@@ -41,6 +44,8 @@ class YeeGrid3D:
             raise ValueError(
                 f"Число Куранта cfl={cfl} должно быть в интервале (0, {CFL_MAX_3D:.4f})."
             )
+        if boundary not in ("periodic", "sponge"):
+            raise ValueError("Поддерживаются только boundary='periodic' или 'sponge'.")
 
         self.nx = int(nx)
         self.ny = int(ny)
@@ -59,7 +64,20 @@ class YeeGrid3D:
         self.cfl = float(cfl)
         self.dt = self.cfl * self.dx / C_LIGHT
 
-        # Эволюционирующие поля на сетке Yee (строго float64)
+        self.boundary = boundary
+        self.sponge_layers = int(sponge_layers) if boundary == "sponge" else 0
+        self.sponge_gamma_dt = float(sponge_gamma_dt) if boundary == "sponge" else 0.0
+        self.sponge_order = int(sponge_order)
+
+        if boundary == "sponge":
+            if self.sponge_layers < 2 or 2 * self.sponge_layers >= min(self.nx, self.ny, self.nz):
+                raise ValueError(
+                    f"Толщина sponge_layers={self.sponge_layers} должна быть >= 2 и меньше половины сетки."
+                )
+            if self.sponge_gamma_dt <= 0.0:
+                raise ValueError("Параметр затухания sponge_gamma_dt должен быть > 0.")
+
+        # Первичные эволюционирующие поля на сетке Yee (строго float64)
         self.Ex = np.zeros(self.shape, dtype=np.float64)
         self.Ey = np.zeros(self.shape, dtype=np.float64)
         self.Ez = np.zeros(self.shape, dtype=np.float64)
@@ -68,14 +86,98 @@ class YeeGrid3D:
         self.By = np.zeros(self.shape, dtype=np.float64)
         self.Bz = np.zeros(self.shape, dtype=np.float64)
 
+        # Переменная шага Ампера и производное поле H (не имеет своего шага эволюции)
         self.Dx = np.zeros(self.shape, dtype=np.float64)
         self.Dy = np.zeros(self.shape, dtype=np.float64)
         self.Dz = np.zeros(self.shape, dtype=np.float64)
 
-        # Производное поле H (вычисляется из конституции, не имеет своего шага эволюции)
         self.Hx = np.zeros(self.shape, dtype=np.float64)
         self.Hy = np.zeros(self.shape, dtype=np.float64)
         self.Hz = np.zeros(self.shape, dtype=np.float64)
+
+        # Маски затухания для поглощающего слоя (отдельной маски damp_E нет)
+        self.damp_Dx, self.damp_Dy, self.damp_Dz = self._build_edge_damping_masks()
+        self.damp_Bx, self.damp_By, self.damp_Bz = self._build_face_damping_masks()
+
+    @property
+    def interior_slice(self) -> tuple[slice, slice, slice]:
+        """Срез внутренней рабочей области (вне поглощающего слоя sponge)."""
+        pad = self.sponge_layers
+        if pad == 0:
+            return (slice(0, self.nx), slice(0, self.ny), slice(0, self.nz))
+        return (
+            slice(pad, self.nx - pad),
+            slice(pad, self.ny - pad),
+            slice(pad, self.nz - pad),
+        )
+
+    def _damping_factor_1d(self, coords: np.ndarray, n_cells: int) -> np.ndarray:
+        """Множитель exp(-gamma * dt) вдоль одной оси. Вне sponge-слоя возвращает 1.0."""
+        pad = self.sponge_layers
+        if pad <= 0 or self.sponge_gamma_dt <= 0.0:
+            return np.ones_like(coords, dtype=np.float64)
+
+        dist_left = np.maximum(0.0, pad - coords)
+        dist_right = np.maximum(0.0, coords - (n_cells - pad))
+        depth = np.maximum(dist_left, dist_right) / float(pad)
+        gamma_dt = self.sponge_gamma_dt * (depth ** self.sponge_order)
+        return np.exp(-gamma_dt)
+
+    def _build_edge_damping_masks(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Маски затухания exp(-gamma * dt) на рёбрах Yee (для Dx, Dy, Dz)."""
+        if self.boundary != "sponge":
+            ones = np.ones(self.shape, dtype=np.float64)
+            return ones, ones, ones
+
+        i_int = np.arange(self.nx, dtype=np.float64)
+        j_int = np.arange(self.ny, dtype=np.float64)
+        k_int = np.arange(self.nz, dtype=np.float64)
+        i_half, j_half, k_half = i_int + 0.5, j_int + 0.5, k_int + 0.5
+
+        dx_m = (
+            self._damping_factor_1d(i_half, self.nx)[:, None, None]
+            * self._damping_factor_1d(j_int, self.ny)[None, :, None]
+            * self._damping_factor_1d(k_int, self.nz)[None, None, :]
+        )
+        dy_m = (
+            self._damping_factor_1d(i_int, self.nx)[:, None, None]
+            * self._damping_factor_1d(j_half, self.ny)[None, :, None]
+            * self._damping_factor_1d(k_int, self.nz)[None, None, :]
+        )
+        dz_m = (
+            self._damping_factor_1d(i_int, self.nx)[:, None, None]
+            * self._damping_factor_1d(j_int, self.ny)[None, :, None]
+            * self._damping_factor_1d(k_half, self.nz)[None, None, :]
+        )
+        return dx_m, dy_m, dz_m
+
+    def _build_face_damping_masks(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Маски затухания exp(-gamma * dt) на гранях Yee (для Bx, By, Bz)."""
+        if self.boundary != "sponge":
+            ones = np.ones(self.shape, dtype=np.float64)
+            return ones, ones, ones
+
+        i_int = np.arange(self.nx, dtype=np.float64)
+        j_int = np.arange(self.ny, dtype=np.float64)
+        k_int = np.arange(self.nz, dtype=np.float64)
+        i_half, j_half, k_half = i_int + 0.5, j_int + 0.5, k_int + 0.5
+
+        bx_m = (
+            self._damping_factor_1d(i_int, self.nx)[:, None, None]
+            * self._damping_factor_1d(j_half, self.ny)[None, :, None]
+            * self._damping_factor_1d(k_half, self.nz)[None, None, :]
+        )
+        by_m = (
+            self._damping_factor_1d(i_half, self.nx)[:, None, None]
+            * self._damping_factor_1d(j_int, self.ny)[None, :, None]
+            * self._damping_factor_1d(k_half, self.nz)[None, None, :]
+        )
+        bz_m = (
+            self._damping_factor_1d(i_half, self.nx)[:, None, None]
+            * self._damping_factor_1d(j_half, self.ny)[None, :, None]
+            * self._damping_factor_1d(k_int, self.nz)[None, None, :]
+        )
+        return bx_m, by_m, bz_m
 
     def reset_fields(self) -> None:
         """Обнуление всех массивов полей."""
@@ -94,44 +196,49 @@ class YeeGrid3D:
             self.Hz,
         ):
             arr.fill(0.0)
+    def curl_from_edges(
+        self, fx: np.ndarray, fy: np.ndarray, fz: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Дискретный ротор поля на рёбрах Yee -> результат на гранях Yee (разности вперёд)."""
+        dfz_dy = (np.roll(fz, -1, axis=1) - fz) / self.dy
+        dfy_dz = (np.roll(fy, -1, axis=2) - fy) / self.dz
+        curl_x = dfz_dy - dfy_dz
+
+        dfx_dz = (np.roll(fx, -1, axis=2) - fx) / self.dz
+        dfz_dx = (np.roll(fz, -1, axis=0) - fz) / self.dx
+        curl_y = dfx_dz - dfz_dx
+
+        dfy_dx = (np.roll(fy, -1, axis=0) - fy) / self.dx
+        dfx_dy = (np.roll(fx, -1, axis=1) - fx) / self.dy
+        curl_z = dfy_dx - dfx_dy
+
+        return curl_x, curl_y, curl_z
+
+    def curl_from_faces(
+        self, gx: np.ndarray, gy: np.ndarray, gz: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Дискретный ротор поля на гранях Yee -> результат на рёбрах Yee (разности назад)."""
+        dgz_dy = (gz - np.roll(gz, 1, axis=1)) / self.dy
+        dgy_dz = (gy - np.roll(gy, 1, axis=2)) / self.dz
+        curl_x = dgz_dy - dgy_dz
+
+        dgx_dz = (gx - np.roll(gx, 1, axis=2)) / self.dz
+        dgz_dx = (gz - np.roll(gz, 1, axis=0)) / self.dx
+        curl_y = dgx_dz - dgz_dx
+
+        dgy_dx = (gy - np.roll(gy, 1, axis=0)) / self.dx
+        dgx_dy = (gx - np.roll(gx, 1, axis=1)) / self.dy
+        curl_z = dgy_dx - dgx_dy
+
+        return curl_x, curl_y, curl_z
 
     def curl_E(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Ротор E в точках расположения B: (i, j+1/2, k+1/2) и циклич.
-        Использует разности вперёд с периодическими граничными условиями.
-        """
-        dEz_dy = (np.roll(self.Ez, -1, axis=1) - self.Ez) / self.dy
-        dEy_dz = (np.roll(self.Ey, -1, axis=2) - self.Ey) / self.dz
-        curl_x = dEz_dy - dEy_dz
-
-        dEx_dz = (np.roll(self.Ex, -1, axis=2) - self.Ex) / self.dz
-        dEz_dx = (np.roll(self.Ez, -1, axis=0) - self.Ez) / self.dx
-        curl_y = dEx_dz - dEz_dx
-
-        dEy_dx = (np.roll(self.Ey, -1, axis=0) - self.Ey) / self.dx
-        dEx_dy = (np.roll(self.Ex, -1, axis=1) - self.Ex) / self.dy
-        curl_z = dEy_dx - dEx_dy
-
-        return curl_x, curl_y, curl_z
+        """Ротор E в точках расположения B: (i, j+1/2, k+1/2) и циклич."""
+        return self.curl_from_edges(self.Ex, self.Ey, self.Ez)
 
     def curl_H(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """
-        Ротор H в точках расположения D / E: (i+1/2, j, k) и циклич.
-        Использует разности назад с периодическими граничными условиями.
-        """
-        dHz_dy = (self.Hz - np.roll(self.Hz, 1, axis=1)) / self.dy
-        dHy_dz = (self.Hy - np.roll(self.Hy, 1, axis=2)) / self.dz
-        curl_x = dHz_dy - dHy_dz
-
-        dHx_dz = (self.Hx - np.roll(self.Hx, 1, axis=2)) / self.dz
-        dHz_dx = (self.Hz - np.roll(self.Hz, 1, axis=0)) / self.dx
-        curl_y = dHx_dz - dHz_dx
-
-        dHy_dx = (self.Hy - np.roll(self.Hy, 1, axis=0)) / self.dx
-        dHx_dy = (self.Hx - np.roll(self.Hx, 1, axis=1)) / self.dy
-        curl_z = dHy_dx - dHx_dy
-
-        return curl_x, curl_y, curl_z
+        """Ротор H в точках расположения D / E: (i+1/2, j, k) и циклич."""
+        return self.curl_from_faces(self.Hx, self.Hy, self.Hz)
 
     def div_B(self) -> np.ndarray:
         """

@@ -398,7 +398,15 @@ else:
         st.warning(w)
 
     m1, m2, m3, m4 = st.columns(4)
-    if np.isfinite(res["v_ratio"]):
+    if res["scenario"] == "3D Toroidal-poloidal vortex":
+        r0_v = res.get("r_eff_0", 0.0)
+        r1_v = res.get("r_eff_end", 0.0)
+        m1.metric(
+            "Радиус ядра R_eff (фм)",
+            f"{r1_v:.2f}",
+            delta=f"{r1_v - r0_v:+.2f} фм (старт {r0_v:.2f})",
+        )
+    elif np.isfinite(res["v_ratio"]):
         m1.metric(
             res["speed_label"],
             f"{res['v_ratio']:.5f}",
@@ -408,9 +416,15 @@ else:
         m1.metric(res["speed_label"], "н/д (мало шагов до стенки)")
 
     if res["boundary"] == "periodic":
-        m2.metric("Дрейф энергии |ΔE|/E₀", f"{res['energy_drift']:.2e}")
+        en_label = (
+            "Осцилляция энергии |ΔE|/E₀"
+            if res["scenario"] == "Nonlinear standing wave"
+            else "Дрейф энергии |ΔE|/E₀"
+        )
+        m2.metric(en_label, f"{res['energy_drift']:.2e}")
     else:
         m2.metric("Остаток энергии E_int / E₀", f"{res['energy_ratio']*100:.3f}%")
+
 
     m3.metric("max |∇ · B| в interior (Тл/м)", f"{res['divB_end']:.2e}")
     m4.metric("max |∇ · D| в interior (Кл/м³)", f"{res['divD_end']:.2e}")
@@ -611,6 +625,16 @@ else:
         st.plotly_chart(fig_3d, use_container_width=True)
 
     with tab4:
+        if "extrema_end" in res:
+            ext = res["extrema_end"]
+            st.caption(
+                f"Экстремумы в interior на финальном шаге: "
+                f"**max |E|/E_∞ = {ext['max_E_ratio']:.4f}**, "
+                f"**max (c|B|)/E_∞ = {ext['max_cB_ratio']:.4f}**, "
+                f"**min S = {ext['min_S']:.4f}**, **max S = {ext['max_S']:.4f}**, "
+                f"начальная спиральность **H_m(0) = {res.get('helicity_0', 0.0):.3e} Тл²·м⁴**."
+            )
+
         steps_axis = np.arange(len(res["energy_history"]))
         en_norm = np.array(res["energy_history"]) / max(res["energy_0"], 1e-300)
         fig_en = go.Figure(
@@ -625,6 +649,25 @@ else:
             title="Динамика энергии во внутренней рабочей области (interior)",
             xaxis_title="Шаг времени",
             yaxis_title="Относительная энергия E_int(t) / E_int(0)",
-            height=400,
+            height=360,
         )
         st.plotly_chart(fig_en, use_container_width=True)
+
+        if "r_eff_history" in res:
+            fig_r = go.Figure(
+                data=go.Scatter(
+                    x=steps_axis,
+                    y=res["r_eff_history"],
+                    mode="lines",
+                    line=dict(color="darkorange"),
+                    name="R_eff(t) (фм)",
+                )
+            )
+            fig_r.update_layout(
+                title="Эволюция эффективного радиуса ядра R_eff(t) в interior",
+                xaxis_title="Шаг времени",
+                yaxis_title="Радиус R_eff (фм)",
+                height=340,
+            )
+            st.plotly_chart(fig_r, use_container_width=True)
+

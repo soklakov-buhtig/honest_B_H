@@ -152,10 +152,10 @@ with st.sidebar:
         waist_cells = wavelength_cells
     else:
         wavelength_cells = st.selectbox(
-            "Несущая длина волны λ (ячеек)", options=[8, 10, 12, 16], index=2
+            "Несущая длина волны λ (ячеек)", options=[8, 10, 12, 16, 24], index=2
         )
         waist_cells = st.slider(
-            "Полуширина пакета w₀ (ячеек)", min_value=3, max_value=16, value=6, step=1
+            "Полуширина пакета w₀ (ячеек)", min_value=3, max_value=20, value=6, step=1
         )
         if boundary == "sponge":
             min_clearance = 3 * waist_cells + sponge_layers

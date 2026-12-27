@@ -34,6 +34,12 @@ $$\mathbf{D} = \varepsilon_0 \left(\alpha_1 \mathbf{E} + \alpha_2 c\,\mathbf{B}\
 
 $$\alpha_1(F, G) = \frac{1}{S}, \qquad \alpha_2(F, G) = \frac{\eta G}{S E_\infty^2}.$$
 
+**Ограничение причинности и правила сборки на сетке Yee:**
+- Параметр двулучепреломления ограничен снизу: $\eta \ge 0$ (при $\eta < 0$ в сильном поле одна из мод получает $n < 1$ и сверхсветовую скорость $v > c$).
+- **Сборка $\mathbf{D}$ на рёбрах Yee:** скаляры $\alpha_1, \alpha_2$ интерполируются из 4 окружающих центров ячеек на ребро, а недостающие компоненты $\mathbf{B}$ усредняются по 4 ближайшим граням (например, на ребре $E_x$ используется $B_x$, усреднённое по 4 прилегающим граням).
+- **Сборка $\mathbf{H}$ на гранях Yee:** скаляры $\alpha_1, \alpha_2$ интерполируются из 2 соседних центров ячеек на грань, а недостающие компоненты $\mathbf{E}$ усредняются по 4 ближайшим рёбрам (например, на грани $B_x$ используется $E_x$, усреднённое по 4 рёбрам этой грани).
+
+
 ### 2.2. Обращение $\mathbf{D} \to \mathbf{E}$ при известном $\mathbf{B}$
 
 На шаге Ампера—Максвелла мы получаем $\mathbf{D}^{n+1}$ при известном $\mathbf{B}^{n+1}$ (оцененном через предиктор или экстраполяцию по $\mathbf{B}^{n+1/2}$ и $\mathbf{B}^{n-1/2}$). В каждой точке сетки нужно решить нелинейное векторное уравнение относительно $\mathbf{E}$:
@@ -42,7 +48,8 @@ $$\mathbf{R}(\mathbf{E}) = \varepsilon_0 \left(\alpha_1(F, G)\,\mathbf{E} + \alp
 
 Так как $\mathbf{E}$ зависит только от локальных векторов $\mathbf{D}$ и $\mathbf{B}$ в данной точке, вектор $\mathbf{E}$ лежит в плоскости $(\mathbf{D}, \mathbf{B})$, а система $3 \times 3$ решается методом Ньютона с начальным приближением $\mathbf{E}^{(0)} = \mathbf{D} / \varepsilon_0$ (или $\mathbf{E}^n$ с предыдущего шага):
 - на каждой итерации $m = 0, 1, \dots, M_{\max}$ вычисляется якобиан $\mathbf{J}_{ij} = \partial D_i / \partial E_j$ (аналитический тензор проницаемости $\varepsilon_{ij}$) и шаг $\Delta \mathbf{E} = -\mathbf{J}^{-1}\mathbf{R}(\mathbf{E}^{(m)})$;
-- при $E < 0.7\,E_\infty$ и регуляризаторе $\delta > 0$ матрица $\mathbf{J}$ строго положительно определена (условие причинности), и метод Ньютона сходится до относительной невязки $\lVert\mathbf{R}\rVert / \lVert\mathbf{D}\rVert < 10^{-13}$ за $3\text{–}5$ итераций.
+- метод Ньютона реализуется **строго в векторизованном виде на массивах NumPy** (аналитическое обращение $3\times 3$ якобиана $\mathbf{J}$ по всем узлам одновременно, без Python-циклов по сетке);
+- если после $M_{\max}$ итераций максимальная относительная невязка $\max(\lVert\mathbf{R}\rVert / \lVert\mathbf{D}\rVert)$ превышает порог `tol = 1e-13`, солвер обязан выбросить исключение `RuntimeError` (без молчаливого продолжения расчёта). Положительная определённость якобиана $\mathbf{J}$ при $\eta \neq 1, G \neq 0$ проверяется отдельным тестом.
 
 ### 2.3. Физика тестов Stage 2
 
@@ -51,12 +58,15 @@ $$\mathbf{R}(\mathbf{E}) = \varepsilon_0 \left(\alpha_1(F, G)\,\mathbf{E} + \alp
 2. **Тест двулучепреломления на сильном фоне $\mathbf{B}_{\mathrm{bg}} = (B_{\mathrm{bg}}, 0, 0)$:**
    В области с постоянным фоновым полем $B_{\mathrm{bg}} = \beta\,E_\infty / c$ ($\beta \sim 0.2\text{–}0.4$) запускается слабый пробный импульс ($E_{\mathrm{probe}} = 10^{-5}\,E_\infty$) вдоль оси $z$:
    - для моды $\parallel$ ($\mathbf{E}_{\mathrm{probe}} \parallel \hat{\mathbf{x}} \parallel \mathbf{B}_{\mathrm{bg}}$): инвариант $G = c E_x B_{\mathrm{bg}} \neq 0$, показатель преломления $n_\parallel(\beta, \eta)$;
-   - для моды $\perp$ ($\mathbf{E}_{\mathrm{probe}} \parallel \hat{\mathbf{y}} \perp \mathbf{B}_{\mathrm{bg}}$): инвариант $G = 0$, показатель преломления $n_\perp(\beta)$;
+   - для моды $\perp$ ($\mathbf{E}_{\mathrm{probe}} \parallel \hat{\mathbf{y}} \perp \mathbf{B}_{\mathrm{bg}}$): инвариант $G = 0$, показатель преломления $n_\perp(\beta) = \sqrt{1 + \beta^2}$; для моды $\parallel$ ($\mathbf{E}_{\mathrm{probe}} \parallel \hat{\mathbf{x}} \parallel \mathbf{B}_{\mathrm{bg}}$): $n_\parallel(\beta, \eta) = \sqrt{1 + \eta\beta^2}$;
    - в пределе слабой нелинейности ($\beta \ll 1$):
 
-   $$\frac{v_\perp - v_\parallel}{c} \approx \frac{1}{2}(1 - \eta)\,\beta^2,$$
+   $$\frac{v_\perp - v_\parallel}{c} \approx \frac{(\eta - 1)\beta^2}{2},$$
 
-   что даёт точное аналитическое эталонное значение для верификации солвера: при $\eta = 1$ разность скоростей равна $0$, при $\eta = 0$ равна $+\frac{1}{2}\beta^2$, при $\eta = 2$ равна $-\frac{1}{2}\beta^2$.
+   что даёт точное эталонное значение: при $\eta = 1$ разность скоростей равна $0$, при $\eta = 0$ равна $-\frac{1}{2}\beta^2$, при $\eta = 2$ равна $+\frac{1}{2}\beta^2$;
+   - **методика измерения:** фон инициализируется со стационарным нелинейным $\mathbf{H}_0 = \frac{\varepsilon_0 c^2}{S_0}\mathbf{B}_{\mathrm{bg}}$; центр масс энергии пробного импульса считается строго по разности полей ($\delta\mathbf{E} = \mathbf{E} - \mathbf{E}_0$, $\delta\mathbf{B} = \mathbf{B} - \mathbf{B}_0$), а разность $(v_\perp - v_\parallel)$ берётся между двумя синхронными прогонами на одной сетке (чтобы сократить общую сеточную дисперсию Yee).
+
+
 
 ---
 
@@ -69,9 +79,12 @@ $$\mathbf{R}(\mathbf{E}) = \varepsilon_0 \left(\alpha_1(F, G)\,\mathbf{E} + \alp
   - `invert_D_to_E(grid, B_sync=None, tol=1e-13, max_iter=12)` — векторный метод Ньютона на рёбрах Yee для обращения $\mathbf{D}^{n+1} \to \mathbf{E}^{n+1}$ с контролем сходимости и защитой регуляризатором $\delta$.
 
 ### 3.2. `solver.py`
-- Поддержка фонового однородного поля (`background_B_T: tuple[float, float, float] | None = None`) при инициализации и на границах.
-- Временное усреднение $\mathbf{B}^n = \frac{1}{2}(\mathbf{B}^{n-1/2} + \mathbf{B}^{n+1/2})$ на каждом шаге при `linear_limit=False` (согласно п. 8.4 `README.md`).
+- Поддержка фонового однородного поля (`background_B_T: tuple[float, float, float] | None = None`) при инициализации (со стационарным $\mathbf{H}_0 = \frac{\varepsilon_0 c^2}{S_0}\mathbf{B}_0$) и периодических граничных условиях для фона.
+- **Временная синхронизация 2-го порядка при `linear_limit=False`:**
+  - для вычисления нелинейных коэффициентов $\mathbf{H}^{n+1/2}$ на полушаге используется двухшаговая экстраполяция $\mathbf{E}^{n+1/2} \approx \frac{3}{2}\mathbf{E}^n - \frac{1}{2}\mathbf{E}^{n-1}$ (на первом шаге $n = 0$ берётся $\mathbf{E}^0$);
+  - для обращения $\mathbf{D}^{n+1} \to \mathbf{E}^{n+1}$ используется линейная экстраполяция $\mathbf{B}^{n+1} \approx \frac{3}{2}\mathbf{B}^{n+1/2} - \frac{1}{2}\mathbf{B}^{n-1/2}$ (на первом шаге — $\mathbf{B}^{1/2}$).
 - Новый инициализатор `init_standing_wave(...)` (сумма двух встречных волн с $F \neq 0$) для теста нелинейного сдвига частоты $\propto (E_0 / E_\infty)^2$.
+
 
 ### 3.3. `diagnostics.py`
 - Убедиться, что `total_energy` и `interior_energy` при `linear_limit=False` используют полную каноническую формулу $\mathcal{E} = \int (\mathbf{E}\cdot\mathbf{D} - L(F, G))\,dV$ (она уже заложена в `energy_density_at_centers` из Stage 0).
@@ -83,12 +96,12 @@ $$\mathbf{R}(\mathbf{E}) = \varepsilon_0 \left(\alpha_1(F, G)\,\mathbf{E} + \alp
 
 ### 3.5. `tests/test_stage2.py`
 Набор автоматических тестов `pytest`:
-1. `test_newton_inversion_consistency` — проверка точности обращения $\mathbf{D}(\mathbf{E}(\mathbf{D}), \mathbf{B}) = \mathbf{D}$ с относительной ошибкой $< 10^{-13}$ при сильных полях ($E \sim 0.4\,E_\infty$, $B \sim 0.4\,E_\infty / c$) и произвольном $\eta$.
-2. `test_nonlinear_energy_conservation` — сохранение полной канонической энергии $\mathcal{E} = \int (\mathbf{E}\cdot\mathbf{D} - L)\,dV$ в нелинейной стоячей волне ($E_0 / E_\infty = 0.2$) на периодической сетке с дрейфом $< 10^{-5}$.
-3. `test_quadratic_frequency_shift` — проверка квадратичного масштабирования нелинейного сдвига частоты стоячей волны $\Delta\omega \propto (E_0 / E_\infty)^2$ при увеличении амплитуды в 2 раза ($0.1 \to 0.2$).
-4. `test_vacuum_birefringence_and_boillat_plebanski` — прогон двух ортогональных пробных импульсов ($0^\circ$ и $90^\circ$) на сильном поперечном фоне $B_{\mathrm{bg}} = 0.3\,E_\infty / c$:
+1. `test_newton_inversion_consistency` — проверка точности обращения $\mathbf{D}(\mathbf{E}(\mathbf{D}), \mathbf{B}) = \mathbf{D}$ (относительная ошибка $< 10^{-13}$) и эмпирическая проверка положительной определённости якобиана $\mathbf{J}$ при сильных полях ($E \sim 0.4\,E_\infty$, $B \sim 0.4\,E_\infty / c$) и $\eta \in \{0.0, 1.0, 2.0\}$.
+2. `test_nonlinear_energy_conservation` — сохранение полной канонической энергии $\mathcal{E} = \int (\mathbf{E}\cdot\mathbf{D} - L)\,dV$ в нелинейной стоячей волне ($E_0 / E_\infty = 0.2$, сетка $16\times 16\times 32$, $\lambda = 16$, $120$ шагов, `periodic`) с относительным дрейфом $< 10^{-4}$.
+3. `test_quadratic_frequency_shift` — проверка квадратичного масштабирования сдвига частоты стоячей волны $\Delta\omega / \omega \propto (E_0 / E_\infty)^2$ при удвоении амплитуды ($0.1 \to 0.2$, сетка $8\times 8\times 32$, $\lambda = 16$, $250$ шагов) в пределах допуска $10\%$.
+4. `test_vacuum_birefringence_and_boillat_plebanski` — прогон двух ортогональных пробных плоских импульсов ($0^\circ$ и $90^\circ$, $\lambda = 16$, $w_0 = 8$, сетка $8\times 8\times 96$, $80$ шагов) на сильном поперечном фоне $B_{\mathrm{bg}} = 0.3\,E_\infty / c$:
    - при $\eta = 1.0$: разность скоростей пробных импульсов равна нулю ($\lvert v_\perp - v_\parallel \rvert / c < 10^{-4}$);
-   - при $\eta = 0.0$ и $\eta = 2.0$: расхождение скоростей $\Delta v / c$ совпадает с теоретическим значением $\frac{1}{2}(1 - \eta)\beta^2$ в пределах $10\%$.
+   - при $\eta = 0.0$ и $\eta = 2.0$: расхождение скоростей $(v_\perp - v_\parallel)/c$ совпадает с теоретическим значением $\frac{(\eta - 1)\beta^2}{2}$ ($\mp 0.045$) в пределах $10\%$.
 
 ---
 

@@ -254,7 +254,7 @@ if run_clicked:
             wavelength_cells=wavelength_cells,
             background_B_T=bg_B_vec,
         )
-     elif scenario == "3D Toroidal-poloidal vortex":
+    elif scenario == "3D Toroidal-poloidal vortex":
         wave_info = init_toroidal_vortex(
             grid=grid,
             constitutive=const,

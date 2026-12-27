@@ -252,7 +252,7 @@ class BornInfeldConstitutive:
         grid,
         B_sync: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
         tol: float = 1e-13,
-        max_iter: int = 12,
+        max_iter: int = 60,
     ) -> None:
         """
         Обращение конститутивного соотношения D -> E после шага Ампера—Максвелла

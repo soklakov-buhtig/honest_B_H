@@ -357,9 +357,15 @@ class BornInfeldConstitutive:
             dEy = (Cyx * Rx + Cyy * Ry + Cyz * Rz) * inv_det
             dEz = (Czx * Rx + Czy * Ry + Czz * Rz) * inv_det
 
-            Ex -= dEx
-            Ey -= dEy
-            Ez -= dEz
+            # Ограничение радиуса шага (trust-region) для защиты от 2-цикла на изломе arg = delta
+            step_norm = np.sqrt(dEx * dEx + dEy * dEy + dEz * dEz)
+            max_step = 0.05 * self.e_inf
+            scale_step = np.minimum(1.0, max_step / np.maximum(step_norm, 1e-300))
+
+            Ex -= dEx * scale_step
+            Ey -= dEy * scale_step
+            Ez -= dEz * scale_step
+
         else:
             raise RuntimeError(
                 f"Метод Ньютона в invert_D_to_E не сошёлся за {max_iter} итераций: "

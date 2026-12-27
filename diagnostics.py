@@ -277,3 +277,94 @@ def measure_standing_wave_frequency(
     phases = np.pi * np.arange(len(zero_times), dtype=np.float64)
     omega_meas, _ = np.polyfit(t_zeros, phases, deg=1)
     return float(omega_meas)
+
+
+def effective_core_radius(
+    grid: YeeGrid3D, constitutive: BornInfeldConstitutive
+) -> float:
+    """
+    Среднеквадратичный радиус распределения энергии R_eff (в фемтометрах)
+    во внутренней рабочей области interior_slice относительно центра масс энергии.
+    """
+    u_density = _synchronized_energy_density(grid, constitutive)
+    u_int = u_density[grid.interior_slice]
+    total_u = float(np.sum(u_int))
+    if total_u <= 0.0:
+        return 0.0
+
+    pad = grid.sponge_layers
+    nx_i, ny_i, nz_i = u_int.shape
+    x_c = (np.arange(pad, pad + nx_i, dtype=np.float64) + 0.5) * grid.dx_fm
+    y_c = (np.arange(pad, pad + ny_i, dtype=np.float64) + 0.5) * grid.dx_fm
+    z_c = (np.arange(pad, pad + nz_i, dtype=np.float64) + 0.5) * grid.dx_fm
+
+    u_x = np.sum(u_int, axis=(1, 2))
+    u_y = np.sum(u_int, axis=(0, 2))
+    u_z = np.sum(u_int, axis=(0, 1))
+
+    x_cm = float(np.dot(u_x, x_c) / total_u)
+    y_cm = float(np.dot(u_y, y_c) / total_u)
+    z_cm = float(np.dot(u_z, z_c) / total_u)
+
+    r2_mean = (
+        float(np.dot(u_x, (x_c - x_cm) ** 2))
+        + float(np.dot(u_y, (y_c - y_cm) ** 2))
+        + float(np.dot(u_z, (z_c - z_cm) ** 2))
+    ) / total_u
+
+    return float(np.sqrt(max(r2_mean, 0.0)))
+
+
+def field_extrema_in_interior(
+    grid: YeeGrid3D, constitutive: BornInfeldConstitutive
+) -> dict[str, float]:
+    """
+    Экстремумы полей и радикала S в центрах ячеек внутренней рабочей области interior_slice:
+    - max_E_ratio: max|E| / E_inf
+    - max_cB_ratio: max(c|B|) / E_inf
+    - min_S: минимальное значение S (контроль приближения к плато sqrt(delta))
+    - max_S: максимальное значение S (контроль магнитного уплотнения S > 1)
+    """
+    from constitutive import compute_invariants
+
+    (Ex_c, Ey_c, Ez_c), (Bx_c, By_c, Bz_c) = grid.fields_at_cell_centers()
+    sl = grid.interior_slice
+
+    Ex_i, Ey_i, Ez_i = Ex_c[sl], Ey_c[sl], Ez_c[sl]
+    Bx_i, By_i, Bz_i = Bx_c[sl], By_c[sl], Bz_c[sl]
+
+    E_mag = np.sqrt(Ex_i * Ex_i + Ey_i * Ey_i + Ez_i * Ez_i)
+    cB_mag = C_LIGHT * np.sqrt(Bx_i * Bx_i + By_i * By_i + Bz_i * Bz_i)
+
+    F, G = compute_invariants(Ex_i, Ey_i, Ez_i, Bx_i, By_i, Bz_i)
+    S = constitutive.compute_S(F, G)
+
+    return {
+        "max_E_ratio": float(np.max(E_mag)) / constitutive.e_inf,
+        "max_cB_ratio": float(np.max(cB_mag)) / constitutive.e_inf,
+        "min_S": float(np.min(S)),
+        "max_S": float(np.max(S)),
+    }
+
+
+def magnetic_helicity_from_potential(
+    grid: YeeGrid3D,
+    Ax: np.ndarray,
+    Ay: np.ndarray,
+    Az: np.ndarray,
+) -> float:
+    """
+    Вычисление магнитной спиральности H_m = int(A · B) dV во внутренней рабочей области
+    interior_slice (с интерполяцией A с рёбер и B с граней в центры ячеек).
+    """
+    orig_E = (grid.Ex, grid.Ey, grid.Ez)
+    try:
+        grid.Ex, grid.Ey, grid.Ez = Ax, Ay, Az
+        (Ax_c, Ay_c, Az_c), (Bx_c, By_c, Bz_c) = grid.fields_at_cell_centers()
+    finally:
+        grid.Ex, grid.Ey, grid.Ez = orig_E
+
+    sl = grid.interior_slice
+    dot_AB = Ax_c[sl] * Bx_c[sl] + Ay_c[sl] * By_c[sl] + Az_c[sl] * Bz_c[sl]
+    cell_volume = grid.dx * grid.dy * grid.dz
+    return float(np.sum(dot_AB) * cell_volume)

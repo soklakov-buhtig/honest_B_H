@@ -311,9 +311,9 @@ if run_clicked:
         "Ex": grid.Ex.copy(),
         "Ey": grid.Ey.copy(),
         "Bx": (grid.Bx - bg_B_vec[0]).copy() if bg_B_vec is not None else grid.Bx.copy(),
-        "By": grid.By.copy(),
+        "By": (grid.By - bg_B_vec[1]).copy() if bg_B_vec is not None else grid.By.copy(),
         "Ez": grid.Ez.copy(),
-        "Bz": grid.Bz.copy(),
+        "Bz": (grid.Bz - bg_B_vec[2]).copy() if bg_B_vec is not None else grid.Bz.copy(),
         "warnings": check_grid_resolution_warnings(grid),
     }
 

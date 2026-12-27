@@ -12,7 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 import numpy as np
 
-from constants import C_LIGHT, E_INF
+from constants import C_LIGHT, E_INF, EPS0, fm_to_m
 from constitutive import BornInfeldConstitutive
 from grid import YeeGrid3D
 
@@ -85,6 +85,162 @@ def init_plane_wave(
         "wavelength_m": wavelength_m,
     }
 
+def init_plane_pulse(
+    grid: YeeGrid3D,
+    amplitude_ratio: float = 1e-6,
+    center_z_fm: float | None = None,
+    waist_z_fm: float | None = None,
+    polarization_angle: float = 0.0,
+    wavelength_cells: int = 12,
+) -> dict[str, float]:
+    """
+    Калибровочный плоский гауссов волновой цуг вдоль +z (однородный по x и y).
+    Используется для проверки коэффициента отражения от поглощающего слоя sponge.
+    """
+    grid.reset_fields()
+
+    E0 = float(amplitude_ratio) * E_INF
+    B0 = E0 / C_LIGHT
+
+    wavelength_m = wavelength_cells * grid.dz
+    k = 2.0 * np.pi / wavelength_m
+    omega = (2.0 / grid.dt) * float(np.arcsin(grid.cfl * np.sin(0.5 * k * grid.dz)))
+
+    z0_m = 0.5 * grid.box_size_m if center_z_fm is None else float(fm_to_m(center_z_fm))
+    w0_m = (0.5 * wavelength_m) if waist_z_fm is None else float(fm_to_m(waist_z_fm))
+
+    z_idx = np.arange(grid.nz, dtype=np.float64)
+    z_e = z_idx * grid.dz
+    z_b = (z_idx + 0.5) * grid.dz
+
+    # E^0 при t = 0
+    env_e = np.exp(-0.5 * ((z_e - z0_m) / w0_m) ** 2)
+    wave_e = E0 * env_e * np.sin(k * (z_e - z0_m))
+
+    # B^{-1/2} при t = -dt/2 (сдвиг центра огибающей на v_phase * (-dt/2))
+    v_phase = omega / k
+    z0_b = z0_m - 0.5 * v_phase * grid.dt
+    env_b = np.exp(-0.5 * ((z_b - z0_b) / w0_m) ** 2)
+    wave_b = B0 * env_b * np.sin(k * (z_b - z0_m) + 0.5 * omega * grid.dt)
+
+    cos_a = float(np.cos(polarization_angle))
+    sin_a = float(np.sin(polarization_angle))
+
+    grid.Ex[:, :, :] = (cos_a * wave_e)[None, None, :]
+    grid.Ey[:, :, :] = (sin_a * wave_e)[None, None, :]
+    grid.Ez.fill(0.0)
+
+    grid.Bx[:, :, :] = (-sin_a * wave_b)[None, None, :]
+    grid.By[:, :, :] = (cos_a * wave_b)[None, None, :]
+    grid.Bz.fill(0.0)
+
+    return {
+        "E0": E0,
+        "B0": B0,
+        "k": k,
+        "omega": omega,
+        "wavelength_m": wavelength_m,
+        "waist_m": w0_m,
+    }
+
+
+def init_gaussian_packet(
+    grid: YeeGrid3D,
+    amplitude_ratio: float = 1e-6,
+    center_fm: tuple[float, float, float] | None = None,
+    waist_fm: float | None = None,
+    polarization_angle: float = 0.0,
+    wavelength_cells: int = 12,
+) -> dict[str, float]:
+    """
+    Дискретно-бездивергентный 3D-гауссов волновой пакет, бегущий вдоль +z.
+    Задаётся строго через дискретные роторы векторных потенциалов A (на рёбрах)
+    и C (на гранях):
+      B^{-1/2} = curl_from_edges(A(t = -dt/2))
+      D^0      = curl_from_faces(C(t = 0)),   E^0 = D^0 / eps0.
+    Обеспечивает max|div B| = 0 и max|div D| = 0 на уровне машинной точности.
+    """
+    grid.reset_fields()
+
+    E0 = float(amplitude_ratio) * E_INF
+    B0 = E0 / C_LIGHT
+
+    wavelength_m = wavelength_cells * grid.dz
+    k = 2.0 * np.pi / wavelength_m
+    omega = (2.0 / grid.dt) * float(np.arcsin(grid.cfl * np.sin(0.5 * k * grid.dz)))
+    v_phase = omega / k
+
+    if center_fm is None:
+        cx, cy, cz = 0.5 * grid.box_size_m, 0.5 * grid.box_size_m, 0.5 * grid.box_size_m
+    else:
+        cx, cy, cz = float(fm_to_m(center_fm[0])), float(fm_to_m(center_fm[1])), float(fm_to_m(center_fm[2]))
+
+    w0_m = (0.5 * wavelength_m) if waist_fm is None else float(fm_to_m(waist_fm))
+    inv_2w2 = 0.5 / (w0_m * w0_m)
+
+    cos_a = float(np.cos(polarization_angle))
+    sin_a = float(np.sin(polarization_angle))
+
+    # Нормировка амплитуд потенциалов так, чтобы в центре пакета |E| ~ E0 и |B| ~ B0
+    # d_z [A0 * cos(k*z)] = -k * A0 * sin(k*z) => для B_y = +B0*sin(k*z) берём A0 = -B0 / k
+    # d_z [C0 * cos(k*z)] = -k * C0 * sin(k*z) => для D_x = -d_z C_y = +eps0*E0*sin(k*z) берём C0 = +(eps0*E0)/k
+    A0 = -B0 / k
+    C0 = (EPS0 * E0) / k
+
+    i_int = np.arange(grid.nx, dtype=np.float64) * grid.dx
+    j_int = np.arange(grid.ny, dtype=np.float64) * grid.dy
+    k_int = np.arange(grid.nz, dtype=np.float64) * grid.dz
+
+    i_half = i_int + 0.5 * grid.dx
+    j_half = j_int + 0.5 * grid.dy
+    k_half = k_int + 0.5 * grid.dz
+
+    # 1. Векторный потенциал A(t = -dt/2) на рёбрах Yee (как E)
+    cz_b = cz - 0.5 * v_phase * grid.dt
+    phase_shift_b = 0.5 * omega * grid.dt
+
+    # Ax на (i+1/2, j, k)
+    r2_ax = (i_half[:, None, None] - cx) ** 2 + (j_int[None, :, None] - cy) ** 2 + (k_int[None, None, :] - cz_b) ** 2
+    z_ax = k_int[None, None, :] - cz
+    Ax = (cos_a * A0) * np.exp(-r2_ax * inv_2w2) * np.cos(k * z_ax + phase_shift_b)
+
+    # Ay на (i, j+1/2, k)
+    r2_ay = (i_int[:, None, None] - cx) ** 2 + (j_half[None, :, None] - cy) ** 2 + (k_int[None, None, :] - cz_b) ** 2
+    Ay = (sin_a * A0) * np.exp(-r2_ay * inv_2w2) * np.cos(k * z_ax + phase_shift_b)
+
+    Az = np.zeros(grid.shape, dtype=np.float64)
+
+    grid.Bx, grid.By, grid.Bz = grid.curl_from_edges(Ax, Ay, Az)
+
+    # 2. Электрический потенциал C(t = 0) на гранях Yee (как B)
+    # Для D = curl_from_faces(C) вдоль поляризации (cos_a, sin_a, 0):
+    # Cx задаёт Dy = d_z Cx => амплитуда -sin_a * C0; Cy задаёт Dx = -d_z Cy => амплитуда +cos_a * C0
+    # Cx на (i, j+1/2, k+1/2)
+    r2_cx = (i_int[:, None, None] - cx) ** 2 + (j_half[None, :, None] - cy) ** 2 + (k_half[None, None, :] - cz) ** 2
+    z_c = k_half[None, None, :] - cz
+    Cx = (-sin_a * C0) * np.exp(-r2_cx * inv_2w2) * np.cos(k * z_c)
+
+    # Cy на (i+1/2, j, k+1/2)
+    r2_cy = (i_half[:, None, None] - cx) ** 2 + (j_int[None, :, None] - cy) ** 2 + (k_half[None, None, :] - cz) ** 2
+    Cy = (cos_a * C0) * np.exp(-r2_cy * inv_2w2) * np.cos(k * z_c)
+
+    Cz = np.zeros(grid.shape, dtype=np.float64)
+
+    grid.Dx, grid.Dy, grid.Dz = grid.curl_from_faces(Cx, Cy, Cz)
+    inv_eps0 = 1.0 / EPS0
+    np.multiply(grid.Dx, inv_eps0, out=grid.Ex)
+    np.multiply(grid.Dy, inv_eps0, out=grid.Ey)
+    np.multiply(grid.Dz, inv_eps0, out=grid.Ez)
+
+    return {
+        "E0": E0,
+        "B0": B0,
+        "k": k,
+        "omega": omega,
+        "wavelength_m": wavelength_m,
+        "waist_m": w0_m,
+    }
+
 
 class FDTDMaxwellSolver:
     """Векторный FDTD-солвер уравнений Максвелла—Плебаньского."""
@@ -93,14 +249,19 @@ class FDTDMaxwellSolver:
         self,
         grid: YeeGrid3D,
         constitutive: BornInfeldConstitutive,
-        boundary: str = "periodic",
+        boundary: str | None = None,
     ) -> None:
-        if boundary != "periodic":
-            raise ValueError("В Stage 0 поддерживаются только граничные условия boundary='periodic'.")
+        effective_boundary = grid.boundary if boundary is None else boundary
+        if effective_boundary not in ("periodic", "sponge"):
+            raise ValueError("Поддерживаются только граничные условия 'periodic' или 'sponge'.")
+        if effective_boundary != grid.boundary:
+            raise ValueError(
+                f"Несовпадение граничных условий солвера ({effective_boundary}) и сетки ({grid.boundary})."
+            )
 
         self.grid = grid
         self.constitutive = constitutive
-        self.boundary = boundary
+        self.boundary = effective_boundary
         self.step_count = 0
         self.time_s = 0.0
 
@@ -118,6 +279,11 @@ class FDTDMaxwellSolver:
         self.grid.By -= dt * curlEy
         self.grid.Bz -= dt * curlEz
 
+        if self.boundary == "sponge":
+            self.grid.Bx *= self.grid.damp_Bx
+            self.grid.By *= self.grid.damp_By
+            self.grid.Bz *= self.grid.damp_Bz
+
         # 2. Вычисление H^{n+1/2} из обновлённого B^{n+1/2}
         self.constitutive.update_H_from_EB(self.grid)
 
@@ -127,8 +293,14 @@ class FDTDMaxwellSolver:
         self.grid.Dy += dt * curlHy
         self.grid.Dz += dt * curlHz
 
+        if self.boundary == "sponge":
+            self.grid.Dx *= self.grid.damp_Dx
+            self.grid.Dy *= self.grid.damp_Dy
+            self.grid.Dz *= self.grid.damp_Dz
+
         # 4. Обращение конституции D^{n+1} -> E^{n+1}
         self.constitutive.invert_D_to_E(self.grid)
+
 
         self.step_count += 1
         self.time_s += dt

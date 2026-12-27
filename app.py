@@ -444,11 +444,12 @@ else:
     pad = res["sponge_layers"]
 
     with tab1:
+        e_scale_1d = res["E0"] if res["E0"] > 0.0 else E_INF
         fig_1d = go.Figure()
         fig_1d.add_trace(
             go.Scatter(
                 x=z_coords_fm,
-                y=res["Ex"][mid, mid, :] / res["E0"],
+                y=res["Ex"][mid, mid, :] / e_scale_1d,
                 mode="lines+markers",
                 name="Ex / E₀",
             )
@@ -456,7 +457,7 @@ else:
         fig_1d.add_trace(
             go.Scatter(
                 x=z_coords_fm,
-                y=res["Ey"][mid, mid, :] / res["E0"],
+                y=res["Ey"][mid, mid, :] / e_scale_1d,
                 mode="lines+markers",
                 name="Ey / E₀",
             )
@@ -464,7 +465,7 @@ else:
         fig_1d.add_trace(
             go.Scatter(
                 x=z_coords_fm,
-                y=(res["By"][mid, mid, :] * C_LIGHT) / res["E0"],
+                y=(res["By"][mid, mid, :] * C_LIGHT) / e_scale_1d,
                 mode="lines",
                 line=dict(dash="dash"),
                 name="c·By / E₀",
@@ -473,7 +474,7 @@ else:
         fig_1d.add_trace(
             go.Scatter(
                 x=z_coords_fm,
-                y=(res["Bx"][mid, mid, :] * C_LIGHT) / res["E0"],
+                y=(res["Bx"][mid, mid, :] * C_LIGHT) / e_scale_1d,
                 mode="lines",
                 line=dict(dash="dot"),
                 name="c·Bx / E₀",
@@ -542,7 +543,8 @@ else:
     with tab3:
         stride = 2 if N > 32 else 1
         Ez_arr = res["Ez"] if "Ez" in res else np.zeros_like(res["Ex"])
-        E_mag = np.sqrt(res["Ex"] ** 2 + res["Ey"] ** 2 + Ez_arr ** 2) / res["E0"]
+        e_scale_3d = res["E0"] if res["E0"] > 0.0 else E_INF
+        E_mag = np.sqrt(res["Ex"] ** 2 + res["Ey"] ** 2 + Ez_arr ** 2) / e_scale_3d
         E_sub = E_mag[::stride, ::stride, ::stride]
         v_max = float(np.max(E_sub))
 

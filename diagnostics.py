@@ -11,11 +11,12 @@ from constants import C_LIGHT, LAMBDA_C_FM, R_VAC_FM
 from constitutive import BornInfeldConstitutive
 from grid import YeeGrid3D
 
-
-def total_energy(grid: YeeGrid3D, constitutive: BornInfeldConstitutive) -> float:
+def _synchronized_energy_density(
+    grid: YeeGrid3D, constitutive: BornInfeldConstitutive
+) -> np.ndarray:
     """
-    Полная электромагнитная энергия в расчётном объёме (Дж) с синхронизацией
-    магнитного поля по времени: B^n = 0.5 * (B^{n-1/2} + B^{n+1/2}) = B^{n-1/2} - 0.5 * dt * curl(E^n).
+    Плотность энергии в центрах ячеек (Дж/м^3) с синхронизацией магнитного поля
+    по времени: B^n = B^{n-1/2} - 0.5 * dt * curl(E^n).
     """
     curlEx, curlEy, curlEz = grid.curl_E()
     half_dt = 0.5 * grid.dt
@@ -29,9 +30,25 @@ def total_energy(grid: YeeGrid3D, constitutive: BornInfeldConstitutive) -> float
     finally:
         grid.Bx, grid.By, grid.Bz = orig_Bx, orig_By, orig_Bz
 
+    return u_density
+
+
+def total_energy(grid: YeeGrid3D, constitutive: BornInfeldConstitutive) -> float:
+    """Полная электромагнитная энергия во всём расчётном объёме (Дж)."""
+    u_density = _synchronized_energy_density(grid, constitutive)
     cell_volume = grid.dx * grid.dy * grid.dz
     return float(np.sum(u_density) * cell_volume)
 
+
+def interior_energy(grid: YeeGrid3D, constitutive: BornInfeldConstitutive) -> float:
+    """
+    Электромагнитная энергия строго во внутренней рабочей зоне (interior_slice),
+    за вычетом поглощающего слоя sponge (Дж).
+    """
+    u_density = _synchronized_energy_density(grid, constitutive)
+    u_int = u_density[grid.interior_slice]
+    cell_volume = grid.dx * grid.dy * grid.dz
+    return float(np.sum(u_int) * cell_volume)
 
 
 def max_divergences(grid: YeeGrid3D) -> tuple[float, float]:
@@ -39,9 +56,10 @@ def max_divergences(grid: YeeGrid3D) -> tuple[float, float]:
     Максимальные по модулю значения дискретных дивергенций:
     - max|div B| (Тл / м)
     - max|div D| (Кл / м^3)
+    При boundary='sponge' срез interior_slice применяется ДО взятия максимума.
     """
-    divB = grid.div_B()
-    divD = grid.div_D()
+    divB = grid.div_B()[grid.interior_slice]
+    divD = grid.div_D()[grid.interior_slice]
     return float(np.max(np.abs(divB))), float(np.max(np.abs(divD)))
 
 
@@ -100,3 +118,106 @@ def check_grid_resolution_warnings(grid: YeeGrid3D) -> list[str]:
             f"λ_C ≈ {LAMBDA_C_FM:.1f} фм (корона солитона на Stage 3+ не поместится целиком)."
         )
     return warnings
+
+
+
+def packet_energy_center_z(
+    grid: YeeGrid3D, constitutive: BornInfeldConstitutive
+) -> tuple[float, float]:
+    """
+    Вычисляет z-координату центра масс энергии (в метрах) во внутренней области
+    и долю энергии, приходящуюся на граничный слой шириной 2 ячейки у краёв interior.
+    Возвращает (z_cm_m, edge_energy_fraction).
+    """
+    u_density = _synchronized_energy_density(grid, constitutive)
+    u_int = u_density[grid.interior_slice]
+    total_u = float(np.sum(u_int))
+    if total_u <= 0.0:
+        return 0.5 * grid.box_size_m, 0.0
+
+    pad = grid.sponge_layers
+    nz_int = u_int.shape[2]
+    z_centers = (np.arange(pad, pad + nz_int, dtype=np.float64) + 0.5) * grid.dz
+
+    # Интеграл плотности энергии по поперечным плоскостям (x, y)
+    u_z = np.sum(u_int, axis=(0, 1))
+    z_cm = float(np.dot(u_z, z_centers) / total_u)
+
+    # Доля энергии в крайних 2 слоях перед входом в sponge (индикатор касания границы)
+    if nz_int > 4:
+        edge_u = float(np.sum(u_z[:2]) + np.sum(u_z[-2:]))
+        edge_frac = edge_u / total_u
+    else:
+        edge_frac = 0.0
+
+    return z_cm, edge_frac
+
+
+def measure_packet_group_velocity(
+    z_cm_history: list[float], dt: float
+) -> float:
+    """
+    Оценка групповой скорости пакета v_g (м/с) по траектории центра масс энергии
+    z_cm_history (записанной строго до касания фронтом границы interior).
+    """
+    if len(z_cm_history) < 2:
+        raise ValueError("Для измерения групповой скорости нужно минимум 2 точки траектории.")
+
+    t_arr = np.arange(len(z_cm_history), dtype=np.float64) * dt
+    z_arr = np.array(z_cm_history, dtype=np.float64)
+    # Линейная регрессия z_cm(t) = v_g * t + z0 устойчивее разности двух точек
+    v_group, _ = np.polyfit(t_arr, z_arr, deg=1)
+    return float(v_group)
+
+
+def measure_reference_reflection(
+    grid_sponge: YeeGrid3D,
+    grid_ref: YeeGrid3D,
+    constitutive: BornInfeldConstitutive,
+    initial_interior_energy: float,
+) -> float:
+    """
+    Эталонная оценка коэффициента отражения от поглощающего слоя:
+    вычитает поле эталонного прогона в расширенном боксе (grid_ref) из поля
+    тестируемого бокса (grid_sponge) внутри их общей области interior_slice
+    и нормирует энергию отражённой волны на начальную энергию пакета.
+    """
+    if initial_interior_energy <= 0.0:
+        raise ValueError("Начальная энергия пакета должна быть положительной.")
+
+    pad_s = grid_sponge.sponge_layers
+    nx_int = grid_sponge.nx - 2 * pad_s
+    ny_int = grid_sponge.ny - 2 * pad_s
+    nz_int = grid_sponge.nz - 2 * pad_s
+
+    # Центрированное сопоставление interior_slice сетки grid_sponge с сеткой grid_ref
+    off_x = (grid_ref.nx - nx_int) // 2
+    off_y = (grid_ref.ny - ny_int) // 2
+    off_z = (grid_ref.nz - nz_int) // 2
+
+    sl_s = grid_sponge.interior_slice
+    sl_r = (
+        slice(off_x, off_x + nx_int),
+        slice(off_y, off_y + ny_int),
+        slice(off_z, off_z + nz_int),
+    )
+
+    # Сохраняем разность полей во временную сетку размером с interior для расчёта энергии
+    diff_grid = YeeGrid3D(
+        nx=nx_int,
+        ny=ny_int,
+        nz=nz_int,
+        box_size_fm=nx_int * grid_sponge.dx_fm,
+        cfl=grid_sponge.cfl,
+        boundary="periodic",
+    )
+    diff_grid.Ex[:] = grid_sponge.Ex[sl_s] - grid_ref.Ex[sl_r]
+    diff_grid.Ey[:] = grid_sponge.Ey[sl_s] - grid_ref.Ey[sl_r]
+    diff_grid.Ez[:] = grid_sponge.Ez[sl_s] - grid_ref.Ez[sl_r]
+
+    diff_grid.Bx[:] = grid_sponge.Bx[sl_s] - grid_ref.Bx[sl_r]
+    diff_grid.By[:] = grid_sponge.By[sl_s] - grid_ref.By[sl_r]
+    diff_grid.Bz[:] = grid_sponge.Bz[sl_s] - grid_ref.Bz[sl_r]
+
+    refl_energy = total_energy(diff_grid, constitutive)
+    return float(refl_energy / initial_interior_energy)

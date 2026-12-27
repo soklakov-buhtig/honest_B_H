@@ -92,6 +92,7 @@ def init_plane_pulse(
     waist_z_fm: float | None = None,
     polarization_angle: float = 0.0,
     wavelength_cells: int = 12,
+    background_B_T: tuple[float, float, float] | None = None,
 ) -> dict[str, float]:
     """
     Калибровочный плоский гауссов волновой цуг вдоль +z (однородный по x и y).
@@ -133,6 +134,11 @@ def init_plane_pulse(
     grid.Bx[:, :, :] = (-sin_a * wave_b)[None, None, :]
     grid.By[:, :, :] = (cos_a * wave_b)[None, None, :]
     grid.Bz.fill(0.0)
+
+    if background_B_T is not None:
+        grid.Bx += float(background_B_T[0])
+        grid.By += float(background_B_T[1])
+        grid.Bz += float(background_B_T[2])
 
     return {
         "E0": E0,
@@ -242,6 +248,65 @@ def init_gaussian_packet(
     }
 
 
+
+def init_standing_wave(
+    grid: YeeGrid3D,
+    amplitude_ratio: float = 0.1,
+    polarization_angle: float = 0.0,
+    wavelength_cells: int = 16,
+) -> dict[str, float]:
+    """
+    Инициализация стоячей электромагнитной волны (суммы двух встречных волн вдоль +z и -z)
+    на периодической сетке Yee. В стоячей волне F = E^2 - c^2 B^2 != 0, что возбуждает
+    нелинейное самовоздействие и квадратичный сдвиг частоты ~ (E0 / E_inf)^2.
+
+    В момент t = 0: E^0(z) = E0 * sin(k * z);
+    в момент t = -dt/2: B^{-1/2}(z) = -(E0 / c) * sin(omega * dt / 2) * cos(k * z).
+    """
+    if grid.nz % wavelength_cells != 0:
+        raise ValueError(
+            f"Для периодических ГУ nz={grid.nz} должно делиться на wavelength_cells={wavelength_cells}."
+        )
+
+    grid.reset_fields()
+
+    E0 = float(amplitude_ratio) * E_INF
+    B0 = E0 / C_LIGHT
+
+    wavelength_m = wavelength_cells * grid.dz
+    k = 2.0 * np.pi / wavelength_m
+    omega = (2.0 / grid.dt) * float(np.arcsin(grid.cfl * np.sin(0.5 * k * grid.dz)))
+
+    z_idx = np.arange(grid.nz, dtype=np.float64)
+    z_e = z_idx * grid.dz
+    z_b = (z_idx + 0.5) * grid.dz
+
+    cos_a = float(np.cos(polarization_angle))
+    sin_a = float(np.sin(polarization_angle))
+
+    # Сумма встречных волн:
+    # E_+(z, t) + E_-(z, t) = 0.5*E0*[sin(kz - wt) + sin(kz + wt)] = E0 * sin(kz) * cos(wt)
+    # B_+(z, t) + B_-(z, t) = 0.5*B0*[sin(kz - wt) - sin(kz + wt)] = -B0 * cos(kz) * sin(wt)
+    wave_e = E0 * np.sin(k * z_e)
+    wave_b = -B0 * np.cos(k * z_b) * np.sin(-0.5 * omega * grid.dt)
+
+    grid.Ex[:, :, :] = (cos_a * wave_e)[None, None, :]
+    grid.Ey[:, :, :] = (sin_a * wave_e)[None, None, :]
+    grid.Ez.fill(0.0)
+
+    grid.Bx[:, :, :] = (-sin_a * wave_b)[None, None, :]
+    grid.By[:, :, :] = (cos_a * wave_b)[None, None, :]
+    grid.Bz.fill(0.0)
+
+    return {
+        "E0": E0,
+        "B0": B0,
+        "k": k,
+        "omega": omega,
+        "wavelength_m": wavelength_m,
+    }
+
+
 class FDTDMaxwellSolver:
     """Векторный FDTD-солвер уравнений Максвелла—Плебаньского."""
 
@@ -265,6 +330,9 @@ class FDTDMaxwellSolver:
         self.step_count = 0
         self.time_s = 0.0
 
+        # Буферы предыдущего шага для временной экстраполяции 2-го порядка при linear_limit=False
+        self._E_prev: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+
         # Синхронизация буферов D и H из начальных E^0 и B^{-1/2}
         self.constitutive.update_D_from_EB(self.grid)
         self.constitutive.update_H_from_EB(self.grid)
@@ -272,6 +340,14 @@ class FDTDMaxwellSolver:
     def step(self) -> None:
         """Один полный шаг по времени dt."""
         dt = self.grid.dt
+        is_nonlinear = not self.constitutive.linear_limit
+
+        if is_nonlinear:
+            Bx_prev = self.grid.Bx.copy()
+            By_prev = self.grid.By.copy()
+            Bz_prev = self.grid.Bz.copy()
+        else:
+            Bx_prev = By_prev = Bz_prev = None
 
         # 1. Обновление B^{n+1/2} из уравнения Фарадея: dB/dt = -curl(E^n)
         curlEx, curlEy, curlEz = self.grid.curl_E()
@@ -285,7 +361,23 @@ class FDTDMaxwellSolver:
             self.grid.Bz *= self.grid.damp_Bz
 
         # 2. Вычисление H^{n+1/2} из обновлённого B^{n+1/2}
-        self.constitutive.update_H_from_EB(self.grid)
+        if is_nonlinear:
+            if self._E_prev is None:
+                E_half = (self.grid.Ex, self.grid.Ey, self.grid.Ez)
+            else:
+                E_half = (
+                    1.5 * self.grid.Ex - 0.5 * self._E_prev[0],
+                    1.5 * self.grid.Ey - 0.5 * self._E_prev[1],
+                    1.5 * self.grid.Ez - 0.5 * self._E_prev[2],
+                )
+            self.constitutive.update_H_from_EB(self.grid, E_sync=E_half)
+            self._E_prev = (
+                self.grid.Ex.copy(),
+                self.grid.Ey.copy(),
+                self.grid.Ez.copy(),
+            )
+        else:
+            self.constitutive.update_H_from_EB(self.grid)
 
         # 3. Обновление D^{n+1} из уравнения Ампера—Максвелла: dD/dt = curl(H^{n+1/2})
         curlHx, curlHy, curlHz = self.grid.curl_H()
@@ -299,11 +391,22 @@ class FDTDMaxwellSolver:
             self.grid.Dz *= self.grid.damp_Dz
 
         # 4. Обращение конституции D^{n+1} -> E^{n+1}
-        self.constitutive.invert_D_to_E(self.grid)
-
+        if is_nonlinear:
+            if self.step_count == 0:
+                B_next = (self.grid.Bx, self.grid.By, self.grid.Bz)
+            else:
+                B_next = (
+                    1.5 * self.grid.Bx - 0.5 * Bx_prev,
+                    1.5 * self.grid.By - 0.5 * By_prev,
+                    1.5 * self.grid.Bz - 0.5 * Bz_prev,
+                )
+            self.constitutive.invert_D_to_E(self.grid, B_sync=B_next)
+        else:
+            self.constitutive.invert_D_to_E(self.grid)
 
         self.step_count += 1
         self.time_s += dt
+
 
     def run(
         self,

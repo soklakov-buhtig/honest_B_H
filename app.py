@@ -272,6 +272,8 @@ if run_clicked:
         "Ey": grid.Ey.copy(),
         "Bx": grid.Bx.copy(),
         "By": grid.By.copy(),
+        "Ez": grid.Ez.copy(),
+        "Bz": grid.Bz.copy(),
         "warnings": check_grid_resolution_warnings(grid),
     }
 
@@ -415,30 +417,85 @@ else:
 
     with tab3:
         stride = 2 if N > 32 else 1
-        st.caption(
-            f"3D-визуализация модуля |E| / E₀ (шаг прореживания для рендера: stride = {stride})."
-        )
-        E_mag = np.sqrt(res["Ex"] ** 2 + res["Ey"] ** 2) / res["E0"]
+        Ez_arr = res["Ez"] if "Ez" in res else np.zeros_like(res["Ex"])
+        E_mag = np.sqrt(res["Ex"] ** 2 + res["Ey"] ** 2 + Ez_arr ** 2) / res["E0"]
         E_sub = E_mag[::stride, ::stride, ::stride]
+        v_max = float(np.max(E_sub))
+
+        col_3d_1, col_3d_2 = st.columns([2, 1])
+        with col_3d_1:
+            st.caption(
+                f"3D-визуализация |E| / E₀ (stride = {stride}). "
+                f"Текущий максимум на сетке рендера: **{v_max:.3e}**."
+            )
+        with col_3d_2:
+            iso_rel_min = st.slider(
+                "Нижний порог изоповерхности (доля от текущего max)",
+                min_value=0.10,
+                max_value=0.80,
+                value=0.30,
+                step=0.05,
+            )
+
         coords_sub = z_coords_fm[::stride]
         X_g, Y_g, Z_g = np.meshgrid(coords_sub, coords_sub, coords_sub, indexing="ij")
 
-        fig_3d = go.Figure(
-            data=go.Isosurface(
-                x=X_g.flatten(),
-                y=Y_g.flatten(),
-                z=Z_g.flatten(),
-                value=E_sub.flatten(),
-                isomin=0.35,
-                isomax=0.90,
-                surface_count=3,
-                opacity=0.6,
-                colorscale="Viridis",
+        fig_3d = go.Figure()
+        if v_max > 0.0:
+            fig_3d.add_trace(
+                go.Isosurface(
+                    x=X_g.flatten(),
+                    y=Y_g.flatten(),
+                    z=Z_g.flatten(),
+                    value=E_sub.flatten(),
+                    isomin=iso_rel_min * v_max,
+                    isomax=0.90 * v_max,
+                    surface_count=3,
+                    opacity=0.6,
+                    colorscale="Viridis",
+                    colorbar=dict(title="|E| / E₀"),
+                )
             )
-        )
+        else:
+            st.warning("Поле в боксе тождественно равно нулю — изоповерхности не построены.")
+
+        if pad > 0:
+            p0 = pad * res["dx_fm"]
+            p1 = (N - pad - 1) * res["dx_fm"]
+            edges = [
+                ([p0, p1], [p0, p0], [p0, p0]), ([p0, p1], [p1, p1], [p0, p0]),
+                ([p0, p1], [p0, p0], [p1, p1]), ([p0, p1], [p1, p1], [p1, p1]),
+                ([p0, p0], [p0, p1], [p0, p0]), ([p1, p1], [p0, p1], [p0, p0]),
+                ([p0, p0], [p0, p1], [p1, p1]), ([p1, p1], [p0, p1], [p1, p1]),
+                ([p0, p0], [p0, p0], [p0, p1]), ([p1, p1], [p0, p0], [p0, p1]),
+                ([p0, p0], [p1, p1], [p0, p1]), ([p1, p1], [p1, p1], [p0, p1]),
+            ]
+            bx, by, bz = [], [], []
+            for ex, ey, ez in edges:
+                bx.extend([ex[0], ex[1], None])
+                by.extend([ey[0], ey[1], None])
+                bz.extend([ez[0], ez[1], None])
+            fig_3d.add_trace(
+                go.Scatter3d(
+                    x=bx,
+                    y=by,
+                    z=bz,
+                    mode="lines",
+                    line=dict(color="gray", width=2, dash="dash"),
+                    name="Граница interior",
+                    showlegend=True,
+                )
+            )
+
+        L_fm = float(res["box_size_fm"])
         fig_3d.update_layout(
             title="Изоповерхности |E| / E₀ в 3D-боксе",
-            scene=dict(xaxis_title="x (фм)", yaxis_title="y (фм)", zaxis_title="z (фм)"),
+            scene=dict(
+                xaxis=dict(title="x (фм)", range=[0.0, L_fm]),
+                yaxis=dict(title="y (фм)", range=[0.0, L_fm]),
+                zaxis=dict(title="z (фм)", range=[0.0, L_fm]),
+                aspectmode="cube",
+            ),
             height=540,
         )
         st.plotly_chart(fig_3d, use_container_width=True)

@@ -211,7 +211,7 @@ if run_clicked:
     progress_bar = st.progress(0, text="Выполняется 3D FDTD расчёт...")
 
     def _on_progress(step: int, total: int) -> None:
-        nonlocal tracking_cm
+        global tracking_cm
         proj_history.append(
             cos_a * grid.Ex[ix, iy, :].copy() + sin_a * grid.Ey[ix, iy, :].copy()
         )

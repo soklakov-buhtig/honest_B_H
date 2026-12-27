@@ -20,6 +20,7 @@ from diagnostics import (
     max_divergences,
     measure_packet_group_velocity,
     measure_phase_velocity,
+    measure_standing_wave_frequency,
     packet_energy_center_z,
 )
 from grid import YeeGrid3D
@@ -28,6 +29,7 @@ from solver import (
     init_gaussian_packet,
     init_plane_pulse,
     init_plane_wave,
+    init_standing_wave,
 )
 
 st.set_page_config(
@@ -49,11 +51,13 @@ with st.sidebar:
         "Режим задачи",
         options=[
             "Linear plane wave",
+            "Nonlinear standing wave",
             "Plane wave packet (1D-envelope)",
             "3D Gaussian wave packet",
         ],
         index=0,
     )
+
     default_bc_idx = 0 if scenario == "Linear plane wave" else 1
     boundary = st.selectbox(
         "Граничные условия",
@@ -99,29 +103,46 @@ with st.sidebar:
         sponge_gamma_dt = 0.0
 
     st.header("3. Конституция L(F, G)")
+    const_mode = st.radio(
+        "Режим среды",
+        options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2)"],
+        index=1 if scenario == "Nonlinear standing wave" else 0,
+    )
+    linear_limit = const_mode.startswith("Linear")
+
     eta = st.slider(
         "Параметр двулучепреломления η",
         min_value=0.0,
         max_value=2.0,
         value=1.0,
         step=0.05,
-        help="η = 1 — полный классический BI (без двулучепреломления); η = 0 — скалярный BI. "
-        "На Stage 0–1 при E << E_∞ система находится в линейном пределе и от η не зависит.",
+        help="η = 1 — полный классический BI (без двулучепреломления); η = 0 — скалярный BI.",
     )
     delta = st.select_slider(
         "Регуляризатор δ (защита S -> 0)",
         options=[1e-8, 1e-6, 1e-4, 1e-2],
         value=1e-6,
     )
-    st.info(f"Предел текучести среды: E_∞ = {E_INF:.3e} В/м\n\nРежим: **Stage 0–1 (линейный предел)**")
+    bg_beta = 0.0
+    if not linear_limit and scenario == "Plane wave packet (1D-envelope)":
+        bg_beta = st.slider(
+            "Поперечный магнитный фон B_bg / (E_∞/c) вдоль X",
+            min_value=0.0,
+            max_value=0.5,
+            value=0.0,
+            step=0.05,
+            help="Создаёт сильный фон для проверки двулучепреломления при 0° (|| B_bg) и 90° (⊥ B_bg).",
+        )
 
     st.header("4. Параметры волны / пакета")
+    amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.3]
+    default_amp = 0.1 if scenario == "Nonlinear standing wave" else 1e-6
     amp_ratio = st.select_slider(
         "Относительная амплитуда E₀ / E_∞",
-        options=[1e-8, 1e-6, 1e-4],
-        value=1e-6,
+        options=amp_options,
+        value=default_amp,
     )
-    if scenario == "Linear plane wave":
+    if scenario in ("Linear plane wave", "Nonlinear standing wave"):
         valid_wavelengths = [w for w in [8, 12, 16, 32] if grid_n % w == 0]
         wavelength_cells = st.selectbox(
             "Длина волны λ (в ячейках Δz)",
@@ -162,16 +183,24 @@ if run_clicked:
         sponge_layers=sponge_layers,
         sponge_gamma_dt=sponge_gamma_dt,
     )
-    const = BornInfeldConstitutive(eta=eta, delta=delta, linear_limit=True)
+    const = BornInfeldConstitutive(eta=eta, delta=delta, linear_limit=linear_limit)
 
     pol_rad = np.deg2rad(pol_deg)
     waist_fm = waist_cells * grid.dx_fm
+    bg_B_vec = (bg_beta * E_INF / C_LIGHT, 0.0, 0.0) if bg_beta > 0.0 else None
 
     if scenario == "Linear plane wave":
         wave_info = init_plane_wave(
             grid=grid,
             amplitude_ratio=amp_ratio,
             direction="z",
+            polarization_angle=pol_rad,
+            wavelength_cells=wavelength_cells,
+        )
+    elif scenario == "Nonlinear standing wave":
+        wave_info = init_standing_wave(
+            grid=grid,
+            amplitude_ratio=amp_ratio,
             polarization_angle=pol_rad,
             wavelength_cells=wavelength_cells,
         )
@@ -182,6 +211,7 @@ if run_clicked:
             waist_z_fm=waist_fm,
             polarization_angle=pol_rad,
             wavelength_cells=wavelength_cells,
+            background_B_T=bg_B_vec,
         )
     else:
         wave_info = init_gaussian_packet(
@@ -204,7 +234,8 @@ if run_clicked:
         cos_a * grid.Ex[ix, iy, :].copy() + sin_a * grid.Ey[ix, iy, :].copy()
     ]
 
-    z_cm_0, edge_frac_0 = packet_energy_center_z(grid, const)
+    is_packet = scenario in ("Plane wave packet (1D-envelope)", "3D Gaussian wave packet")
+    z_cm_0, edge_frac_0 = packet_energy_center_z(grid, const, background_B_T=bg_B_vec)
     z_cm_history: list[float] = [z_cm_0]
     tracking_cm = True
 
@@ -219,9 +250,9 @@ if run_clicked:
         energy_history.append(en_now)
 
         # Отслеживаем центр масс строго до касания фронтом границы interior_slice
-        if tracking_cm and scenario != "Linear plane wave":
-            z_cm_now, edge_frac = packet_energy_center_z(grid, const)
-            if edge_frac < 0.01 and (en_now / max(energy_0, 1e-300)) > 0.98:
+        if tracking_cm and is_packet:
+            z_cm_now, edge_frac = packet_energy_center_z(grid, const, background_B_T=bg_B_vec)
+            if edge_frac < 0.01:
                 z_cm_history.append(z_cm_now)
             else:
                 tracking_cm = False
@@ -240,6 +271,15 @@ if run_clicked:
             proj_history, dz=grid.dz, dt=grid.dt, wavelength_cells=wavelength_cells
         )
         speed_label = "Фазовая скорость v / c"
+    elif scenario == "Nonlinear standing wave":
+        try:
+            omega_meas = measure_standing_wave_frequency(
+                proj_history, dt=grid.dt, wavelength_cells=wavelength_cells
+            )
+            v_meas = C_LIGHT * (omega_meas / wave_info["omega"])
+        except ValueError:
+            v_meas = float("nan")
+        speed_label = "Относит. частота ω / ω_lin"
     else:
         if len(z_cm_history) >= 2:
             v_meas = measure_packet_group_velocity(z_cm_history, dt=grid.dt)
@@ -270,7 +310,7 @@ if run_clicked:
         "divD_end": divD_end,
         "Ex": grid.Ex.copy(),
         "Ey": grid.Ey.copy(),
-        "Bx": grid.Bx.copy(),
+        "Bx": (grid.Bx - bg_B_vec[0]).copy() if bg_B_vec is not None else grid.Bx.copy(),
         "By": grid.By.copy(),
         "Ez": grid.Ez.copy(),
         "Bz": grid.Bz.copy(),

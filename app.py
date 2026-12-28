@@ -427,6 +427,9 @@ if run_clicked:
         "Hx": grid.Hx.copy(),
         "Hy": grid.Hy.copy(),
         "Hz": grid.Hz.copy(),
+        "Dx": grid.Dx.copy(),
+        "Dy": grid.Dy.copy(),
+        "Dz": grid.Dz.copy(),
         "warnings": check_grid_resolution_warnings(grid),
     }
 
@@ -598,6 +601,12 @@ else:
             )
 
             if viz_mode == "3D-ленты (ядро + корона)":
+                trace_field = st.radio(
+                    "Поле трассировки лент",
+                    options=["B", "E", "H", "D", "B + E", "H + D"],
+                    index=0,
+                    horizontal=True,
+                )
                 c_r1, c_r2, c_r3, c_r4, c_r5 = st.columns(5)
                 with c_r1:
                     seed_thr = st.slider(
@@ -646,6 +655,10 @@ else:
                     Hx_3d=res.get("Hx"),
                     Hy_3d=res.get("Hy"),
                     Hz_3d=res.get("Hz"),
+                    Dx_3d=res.get("Dx"),
+                    Dy_3d=res.get("Dy"),
+                    Dz_3d=res.get("Dz"),
+                    trace_field=trace_field,
                     n_ribbons=n_ribbons,
                     n_steps_rk2=n_steps_rk2,
                     seed_threshold_rel=seed_thr,

@@ -598,7 +598,7 @@ else:
             )
 
             if viz_mode == "3D-ленты (ядро + корона)":
-                c_r1, c_r2, c_r3, c_r4 = st.columns(4)
+                c_r1, c_r2, c_r3, c_r4, c_r5 = st.columns(5)
                 with c_r1:
                     seed_thr = st.slider(
                         "Порог старта лент (доля u_max)",
@@ -629,6 +629,10 @@ else:
                     n_ribbons = st.slider(
                         "Число 3D-лент", min_value=20, max_value=100, value=60, step=10
                     )
+                with c_r5:
+                    n_steps_rk2 = st.slider(
+                        "Длина лент (шагов RK2)", min_value=30, max_value=160, value=100, step=10
+                    )
 
                 fig_3d = build_ribbons_figure(
                     u_3d=u_3d,
@@ -643,7 +647,7 @@ else:
                     Hy_3d=res.get("Hy"),
                     Hz_3d=res.get("Hz"),
                     n_ribbons=n_ribbons,
-                    n_steps_rk2=50,
+                    n_steps_rk2=n_steps_rk2,
                     seed_threshold_rel=seed_thr,
                     vmax_rel=vmax_rel,
                     concentration_gamma=gamma_conc,
@@ -781,9 +785,9 @@ else:
                     )
                 )
             fig_q.update_layout(
-                title="Эволюция связанного поляризационного заряда q_eff(R_k, t) / e (при ∇·D = 0)",
+                title="Эволюция связанного поляризационного заряда q_eff(R_k, t) / Q₀ (при ∇·D = 0)",
                 xaxis_title="Шаг времени",
-                yaxis_title="Эффективный заряд q_eff / e",
+                yaxis_title="Нормированный поток q_eff / Q₀",
                 height=360,
             )
             st.plotly_chart(fig_q, use_container_width=True)

@@ -312,22 +312,27 @@ def init_toroidal_vortex(
     constitutive: BornInfeldConstitutive,
     amplitude_ratio: float = 0.35,
     radius_fm: float = 4.5,
-    twist_kappa: float = 0.5,
+    twist_kappa: float | None = None,
+    p_toroidal: int = 2,
+    q_poloidal: int = 5,
     include_electric: bool = True,
     center_fm: tuple[float, float, float] | None = None,
 ) -> dict[str, object]:
     """
     Инициализация локализованного тороидально-полоидального 3D электромагнитного вихря
-    (структуры типа Хопфа) строго через дискретные роторы потенциалов на узлах Yee:
+    с намоткой тороидального узла (p, q) строго через дискретные роторы потенциалов на узлах Yee:
       - A(r) на рёбрах Yee -> B^{-1/2} = curl_from_edges(A) на гранях Yee;
       - C(r) на гранях Yee -> D^0 = curl_from_faces(C) на рёбрах Yee (если include_electric=True),
         после чего E^0 восстанавливается нелинейным методом Ньютона invert_D_to_E.
 
+    При явной передаче twist_kappa (без p_toroidal/q_poloidal) сохраняет режим Stage 3.
     Обеспечивает max|div B| = 0 и max|div D| = 0 на старте с машинной точностью.
     """
     if radius_fm <= 0.0:
         raise ValueError("Радиус ядра вихря radius_fm должен быть > 0.")
-    if not (0.0 <= twist_kappa <= 1.0):
+    if p_toroidal < 1 or q_poloidal < 0:
+        raise ValueError("Числа витков узла должны удовлетворять p_toroidal >= 1 и q_poloidal >= 0.")
+    if twist_kappa is not None and not (0.0 <= twist_kappa <= 1.0):
         raise ValueError("Параметр зацепления twist_kappa должен быть в интервале [0, 1].")
 
     grid.reset_fields()
@@ -341,7 +346,8 @@ def init_toroidal_vortex(
 
     R0 = float(fm_to_m(radius_fm))
     inv_2R2 = 0.5 / (R0 * R0)
-    kappa = float(twist_kappa)
+    use_legacy_kappa = twist_kappa is not None
+    kappa_base = float(twist_kappa) if use_legacy_kappa else float(q_poloidal) / float(p_toroidal)
 
     i_int = np.arange(grid.nx, dtype=np.float64) * grid.dx
     j_int = np.arange(grid.ny, dtype=np.float64) * grid.dy
@@ -351,6 +357,16 @@ def init_toroidal_vortex(
     j_half = j_int + 0.5 * grid.dy
     k_half = k_int + 0.5 * grid.dz
 
+    def _effective_kappa(dx: np.ndarray, dy: np.ndarray, dz: np.ndarray) -> np.ndarray | float:
+        if use_legacy_kappa:
+            return kappa_base
+        if q_poloidal == 0:
+            return 0.0
+        rho = np.sqrt(dx * dx + dy * dy)
+        phi = np.arctan2(dy, dx)
+        theta = np.arctan2(dz, rho - R0)
+        return kappa_base * (1.0 + 0.35 * np.cos(p_toroidal * phi - q_poloidal * theta))
+
     def _toroidal_poloidal_field(
         x_ax: np.ndarray, y_ax: np.ndarray, z_ax: np.ndarray,
         x_ay: np.ndarray, y_ay: np.ndarray, z_ay: np.ndarray,
@@ -358,15 +374,18 @@ def init_toroidal_vortex(
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         dx1, dy1, dz1 = x_ax[:, None, None] - cx, y_ax[None, :, None] - cy, z_ax[None, None, :] - cz
         r2_1 = dx1 * dx1 + dy1 * dy1 + dz1 * dz1
-        vx = np.exp(-r2_1 * inv_2R2) * (-dy1 + kappa * (dx1 * dz1) / R0)
+        k1 = _effective_kappa(dx1, dy1, dz1)
+        vx = np.exp(-r2_1 * inv_2R2) * (-dy1 + k1 * (dx1 * dz1) / R0)
 
         dx2, dy2, dz2 = x_ay[:, None, None] - cx, y_ay[None, :, None] - cy, z_ay[None, None, :] - cz
         r2_2 = dx2 * dx2 + dy2 * dy2 + dz2 * dz2
-        vy = np.exp(-r2_2 * inv_2R2) * (dx2 + kappa * (dy2 * dz2) / R0)
+        k2 = _effective_kappa(dx2, dy2, dz2)
+        vy = np.exp(-r2_2 * inv_2R2) * (dx2 + k2 * (dy2 * dz2) / R0)
 
         dx3, dy3, dz3 = x_az[:, None, None] - cx, y_az[None, :, None] - cy, z_az[None, None, :] - cz
         r2_3 = dx3 * dx3 + dy3 * dy3 + dz3 * dz3
-        vz = np.exp(-r2_3 * inv_2R2) * (kappa * (R0 * R0 - dx3 * dx3 - dy3 * dy3) / R0)
+        k3 = _effective_kappa(dx3, dy3, dz3)
+        vz = np.exp(-r2_3 * inv_2R2) * (k3 * (R0 * R0 - dx3 * dx3 - dy3 * dy3) / R0)
 
         return vx, vy, vz
 
@@ -433,7 +452,9 @@ def init_toroidal_vortex(
         "E0": E0_peak,
         "B0": B0_peak,
         "radius_m": R0,
-        "twist_kappa": kappa,
+        "twist_kappa": kappa_base,
+        "p_toroidal": int(p_toroidal),
+        "q_poloidal": int(q_poloidal),
         "A_edges": (Ax, Ay, Az),
     }
 

@@ -368,3 +368,116 @@ def magnetic_helicity_from_potential(
     dot_AB = Ax_c[sl] * Bx_c[sl] + Ay_c[sl] * By_c[sl] + Az_c[sl] * Bz_c[sl]
     cell_volume = grid.dx * grid.dy * grid.dz
     return float(np.sum(dot_AB) * cell_volume)
+
+
+def dynamic_hopf_indicator(grid: YeeGrid3D) -> float:
+    """
+    Качественный сравнительный индикатор числа Хопфа Q_H(t) = H_m(t) / Phi_B(t)^2,
+    вычисляемый непосредственно из текущего магнитного поля B(t) через
+    восстановление векторного потенциала A_Coulomb в кулоновской калибровке
+    (div A = 0, A_hat(k) = i * (k x B_hat(k)) / k^2) на сетке центров ячеек.
+    """
+    _, (Bx_c, By_c, Bz_c) = grid.fields_at_cell_centers()
+    nx, ny, nz = Bx_c.shape
+
+    kx = 2.0 * np.pi * np.fft.fftfreq(nx, d=grid.dx)
+    ky = 2.0 * np.pi * np.fft.fftfreq(ny, d=grid.dy)
+    kz = 2.0 * np.pi * np.fft.fftfreq(nz, d=grid.dz)
+    Kx, Ky, Kz = np.meshgrid(kx, ky, kz, indexing="ij")
+    K2 = Kx * Kx + Ky * Ky + Kz * Kz
+    K2_safe = np.where(K2 > 0.0, K2, 1.0)
+
+    Bx_hat = np.fft.fftn(Bx_c)
+    By_hat = np.fft.fftn(By_c)
+    Bz_hat = np.fft.fftn(Bz_c)
+
+    Ax_hat = 1j * (Ky * Bz_hat - Kz * By_hat) / K2_safe
+    Ay_hat = 1j * (Kz * Bx_hat - Kx * Bz_hat) / K2_safe
+    Az_hat = 1j * (Kx * By_hat - Ky * Bx_hat) / K2_safe
+
+    Ax_hat[0, 0, 0] = 0.0j
+    Ay_hat[0, 0, 0] = 0.0j
+    Az_hat[0, 0, 0] = 0.0j
+
+    Ax_c = np.real(np.fft.ifftn(Ax_hat))
+    Ay_c = np.real(np.fft.ifftn(Ay_hat))
+    Az_c = np.real(np.fft.ifftn(Az_hat))
+
+    sl = grid.interior_slice
+    dot_AB = Ax_c[sl] * Bx_c[sl] + Ay_c[sl] * By_c[sl] + Az_c[sl] * Bz_c[sl]
+    cell_vol = grid.dx * grid.dy * grid.dz
+    helicity = float(np.sum(dot_AB) * cell_vol)
+
+    mid_z = (grid.nz // 2) - grid.sponge_layers
+    Bx_mid = Bx_c[sl][:, :, mid_z]
+    By_mid = By_c[sl][:, :, mid_z]
+    Bz_mid = Bz_c[sl][:, :, mid_z]
+    B_mid = np.sqrt(Bx_mid * Bx_mid + By_mid * By_mid + Bz_mid * Bz_mid)
+    phi_B = float(np.sum(B_mid) * (grid.dx * grid.dy))
+    if phi_B <= 1e-300:
+        return 0.0
+
+    return float(helicity / (phi_B * phi_B))
+
+def effective_polarization_charge_profile(
+    grid: YeeGrid3D,
+    constitutive: BornInfeldConstitutive,
+    radii_fm: list[float] | tuple[float, ...],
+) -> list[float]:
+    """
+    Вычисляет эффективный связанный (поляризационный) заряд q_eff(R_k) / e
+    внутри вложенных эйлеровых сфер радиусов R_k (в фм) вокруг центра масс энергии:
+      q_eff(R) = int_{V_R} eps0 * div(E) dV = -int_{V_R} div(D - eps0 * E) dV
+    (при этом свободный заряд строго равен нулю: div D = 0).
+    """
+    from constants import E_CHARGE, EPS0
+
+    u_density = _synchronized_energy_density(grid, constitutive)
+    u_int = u_density[grid.interior_slice]
+    total_u = float(np.sum(u_int))
+
+    pad = grid.sponge_layers
+    nx_i, ny_i, nz_i = u_int.shape
+    x_c = (np.arange(pad, pad + nx_i, dtype=np.float64) + 0.5) * grid.dx_fm
+    y_c = (np.arange(pad, pad + ny_i, dtype=np.float64) + 0.5) * grid.dx_fm
+    z_c = (np.arange(pad, pad + nz_i, dtype=np.float64) + 0.5) * grid.dx_fm
+
+    if total_u > 0.0:
+        cx = float(np.dot(np.sum(u_int, axis=(1, 2)), x_c) / total_u)
+        cy = float(np.dot(np.sum(u_int, axis=(0, 2)), y_c) / total_u)
+        cz = float(np.dot(np.sum(u_int, axis=(0, 1)), z_c) / total_u)
+    else:
+        cx = cy = cz = 0.5 * grid.box_size_fm
+
+    (Ex_c, Ey_c, Ez_c), _ = grid.fields_at_cell_centers()
+    dEx_dx = (Ex_c[2:, 1:-1, 1:-1] - Ex_c[:-2, 1:-1, 1:-1]) / (2.0 * grid.dx)
+    dEy_dy = (Ey_c[1:-1, 2:, 1:-1] - Ey_c[1:-1, :-2, 1:-1]) / (2.0 * grid.dy)
+    dEz_dz = (Ez_c[1:-1, 1:-1, 2:] - Ez_c[1:-1, 1:-1, :-2]) / (2.0 * grid.dz)
+    rho_pol_inner = EPS0 * (dEx_dx + dEy_dy + dEz_dz)
+
+    x_in = (np.arange(1, grid.nx - 1, dtype=np.float64) + 0.5) * grid.dx_fm
+    y_in = (np.arange(1, grid.ny - 1, dtype=np.float64) + 0.5) * grid.dx_fm
+    z_in = (np.arange(1, grid.nz - 1, dtype=np.float64) + 0.5) * grid.dx_fm
+
+    r2_grid = (
+        (x_in[:, None, None] - cx) ** 2
+        + (y_in[None, :, None] - cy) ** 2
+        + (z_in[None, None, :] - cz) ** 2
+    )
+
+    p_inner = max(0, pad - 1)
+    sl_in = (
+        slice(p_inner, rho_pol_inner.shape[0] - p_inner),
+        slice(p_inner, rho_pol_inner.shape[1] - p_inner),
+        slice(p_inner, rho_pol_inner.shape[2] - p_inner),
+    )
+    rho_sub = rho_pol_inner[sl_in]
+    r2_sub = r2_grid[sl_in]
+    cell_vol = grid.dx * grid.dy * grid.dz
+
+    charges_e: list[float] = []
+    for r_fm in radii_fm:
+        q_coulomb = float(np.sum(rho_sub[r2_sub <= (float(r_fm) ** 2)]) * cell_vol)
+        charges_e.append(q_coulomb / E_CHARGE)
+
+    return charges_e

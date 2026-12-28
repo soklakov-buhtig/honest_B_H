@@ -162,6 +162,8 @@ def _trilinear_sample(field: np.ndarray, pts_idx: np.ndarray) -> np.ndarray:
     c1 = c01 * (1.0 - ty) + c11 * ty
 
     return c0 * (1.0 - tz) + c1 * tz
+
+
 def build_ribbons_figure(
     u_3d: np.ndarray,
     Bx_3d: np.ndarray,
@@ -174,8 +176,12 @@ def build_ribbons_figure(
     Hx_3d: np.ndarray | None = None,
     Hy_3d: np.ndarray | None = None,
     Hz_3d: np.ndarray | None = None,
+    Dx_3d: np.ndarray | None = None,
+    Dy_3d: np.ndarray | None = None,
+    Dz_3d: np.ndarray | None = None,
+    trace_field: str = "B",
     n_ribbons: int = 60,
-    n_steps_rk2: int = 45,
+    n_steps_rk2: int = 100,
     seed_threshold_rel: float = 0.01,
     vmax_rel: float = 0.55,
     concentration_gamma: float = 1.0,
@@ -184,13 +190,11 @@ def build_ribbons_figure(
     initial_center_fm: tuple[float, float, float] | None = None,
 ) -> go.Figure:
     """
-    Единый 3D-рендер «ядро + корона» на базе 3D-лент (go.Mesh3d):
-    - трассировка интегральных кривых методом RK2 в обе стороны по сглаженному полю B;
-    - ширина ленты пропорциональна |B|, толщина пропорциональна |H|;
-    - ориентация широкой стороны сечения привязана к реальному поперечному полю E_perp;
-    - цвет кодирует нормированную плотность энергии u / u_max (палитра Turbo);
-    - концентрация стартовых точек регулируется параметром gamma in [0.0, 2.0].
+    Единый 3D-рендер «ядро + корона» на базе 3D-лент (go.Mesh3d) с поддержкой
+    трассировки вдоль B, E, H, D, а также одновременных пар 'B + E' и 'H + D'.
     """
+    from constants import EPS0
+
     nx, ny, nz = u_3d.shape
     u_max = float(np.max(u_3d))
     fig = go.Figure()
@@ -204,18 +208,24 @@ def build_ribbons_figure(
         Hy_3d = By_3d / MU0
         Hz_3d = Bz_3d / MU0
 
+    if Dx_3d is None or Dy_3d is None or Dz_3d is None:
+        Dx_3d = Ex_3d * EPS0
+        Dy_3d = Ey_3d * EPS0
+        Dz_3d = Ez_3d * EPS0
+
     u_norm = np.clip(u_3d / u_max, 0.0, 1.0)
-    B_mag = np.sqrt(Bx_3d * Bx_3d + By_3d * By_3d + Bz_3d * Bz_3d)
-    H_mag = np.sqrt(Hx_3d * Hx_3d + Hy_3d * Hy_3d + Hz_3d * Hz_3d)
 
-    B_max = max(float(np.max(B_mag)), 1e-300)
-    H_max = max(float(np.max(H_mag)), 1e-300)
-    B_norm_3d = B_mag / B_max
-    H_norm_3d = H_mag / H_max
+    def _norm_mag(fx: np.ndarray, fy: np.ndarray, fz: np.ndarray) -> np.ndarray:
+        mag = np.sqrt(fx * fx + fy * fy + fz * fz)
+        m_max = max(float(np.max(mag)), 1e-300)
+        return mag / m_max
 
-    bx_s = _smooth_3d_binomial(Bx_3d)
-    by_s = _smooth_3d_binomial(By_3d)
-    bz_s = _smooth_3d_binomial(Bz_3d)
+    field_catalog: dict[str, tuple[tuple[np.ndarray, np.ndarray, np.ndarray], np.ndarray, np.ndarray, tuple[np.ndarray, np.ndarray, np.ndarray]]] = {
+        "B": ((Bx_3d, By_3d, Bz_3d), _norm_mag(Bx_3d, By_3d, Bz_3d), _norm_mag(Hx_3d, Hy_3d, Hz_3d), (Ex_3d, Ey_3d, Ez_3d)),
+        "H": ((Hx_3d, Hy_3d, Hz_3d), _norm_mag(Hx_3d, Hy_3d, Hz_3d), _norm_mag(Bx_3d, By_3d, Bz_3d), (Dx_3d, Dy_3d, Dz_3d)),
+        "E": ((Ex_3d, Ey_3d, Ez_3d), _norm_mag(Ex_3d, Ey_3d, Ez_3d), _norm_mag(Dx_3d, Dy_3d, Dz_3d), (Bx_3d, By_3d, Bz_3d)),
+        "D": ((Dx_3d, Dy_3d, Dz_3d), _norm_mag(Dx_3d, Dy_3d, Dz_3d), _norm_mag(Ex_3d, Ey_3d, Ez_3d), (Hx_3d, Hy_3d, Hz_3d)),
+    }
 
     pad_margin = 2
     valid_mask = np.zeros_like(u_norm, dtype=bool)
@@ -235,125 +245,136 @@ def build_ribbons_figure(
     w_sum = float(np.sum(weights))
     probs = weights / w_sum if w_sum > 0.0 else None
 
+    is_pair = "+" in trace_field
+    effective_ribbons = max(15, int(n_ribbons) // 2) if is_pair else int(n_ribbons)
+
     rng = np.random.default_rng(42)
-    n_pick = min(int(n_ribbons), len(cand_indices))
+    n_pick = min(effective_ribbons, len(cand_indices))
     chosen_rows = rng.choice(len(cand_indices), size=n_pick, replace=False, p=probs)
     seeds = cand_indices[chosen_rows].astype(np.float64) + rng.uniform(-0.25, 0.25, size=(n_pick, 3))
 
     ds_cells = 0.45
     half_steps = max(4, int(n_steps_rk2) // 2)
+    base_half_w = 0.65 * dx_fm * float(width_scale) * (0.85 if is_pair else 1.0)
+    base_half_t = 0.24 * dx_fm * float(width_scale) * (0.85 if is_pair else 1.0)
+    def _add_ribbon_bundle(
+        field_key: str,
+        colorscale_name: str,
+        show_colorbar: bool,
+        cbar_x: float,
+    ) -> None:
+        (fx, fy, fz), w_norm_3d, t_norm_3d, (ox, oy, oz) = field_catalog[field_key]
+        fx_s = _smooth_3d_binomial(fx)
+        fy_s = _smooth_3d_binomial(fy)
+        fz_s = _smooth_3d_binomial(fz)
 
-    def _trace_direction(start_pts: np.ndarray, sign: float) -> list[np.ndarray]:
-        pts = start_pts.copy()
-        traj = [pts.copy()]
-        for _ in range(half_steps):
-            vx1 = _trilinear_sample(bx_s, pts)
-            vy1 = _trilinear_sample(by_s, pts)
-            vz1 = _trilinear_sample(bz_s, pts)
-            vn1 = np.sqrt(vx1 * vx1 + vy1 * vy1 + vz1 * vz1) + 1e-300
-            k1 = sign * np.stack([vx1 / vn1, vy1 / vn1, vz1 / vn1], axis=1)
+        def _trace_dir(start_pts: np.ndarray, sign: float) -> list[np.ndarray]:
+            pts = start_pts.copy()
+            traj = [pts.copy()]
+            for _ in range(half_steps):
+                vx1 = _trilinear_sample(fx_s, pts)
+                vy1 = _trilinear_sample(fy_s, pts)
+                vz1 = _trilinear_sample(fz_s, pts)
+                vn1 = np.sqrt(vx1 * vx1 + vy1 * vy1 + vz1 * vz1) + 1e-300
+                k1 = sign * np.stack([vx1 / vn1, vy1 / vn1, vz1 / vn1], axis=1)
 
-            mid = pts + 0.5 * ds_cells * k1
-            vx2 = _trilinear_sample(bx_s, mid)
-            vy2 = _trilinear_sample(by_s, mid)
-            vz2 = _trilinear_sample(bz_s, mid)
-            vn2 = np.sqrt(vx2 * vx2 + vy2 * vy2 + vz2 * vz2) + 1e-300
-            k2 = sign * np.stack([vx2 / vn2, vy2 / vn2, vz2 / vn2], axis=1)
+                mid = pts + 0.5 * ds_cells * k1
+                vx2 = _trilinear_sample(fx_s, mid)
+                vy2 = _trilinear_sample(fy_s, mid)
+                vz2 = _trilinear_sample(fz_s, mid)
+                vn2 = np.sqrt(vx2 * vx2 + vy2 * vy2 + vz2 * vz2) + 1e-300
+                k2 = sign * np.stack([vx2 / vn2, vy2 / vn2, vz2 / vn2], axis=1)
 
-            pts = pts + ds_cells * k2
-            traj.append(pts.copy())
-        return traj
+                pts = pts + ds_cells * k2
+                traj.append(pts.copy())
+            return traj
 
-    traj_fwd = _trace_direction(seeds, +1.0)
-    traj_bwd = _trace_direction(seeds, -1.0)
-    full_traj = np.array(traj_bwd[::-1][:-1] + traj_fwd, dtype=np.float64)
+        traj_fwd = _trace_dir(seeds, +1.0)
+        traj_bwd = _trace_dir(seeds, -1.0)
+        full_traj = np.array(traj_bwd[::-1][:-1] + traj_fwd, dtype=np.float64)
 
-    all_x: list[float] = []
-    all_y: list[float] = []
-    all_z: list[float] = []
-    all_intensity: list[float] = []
-    tri_i: list[int] = []
-    tri_j: list[int] = []
-    tri_k: list[int] = []
+        all_x: list[float] = []
+        all_y: list[float] = []
+        all_z: list[float] = []
+        all_intensity: list[float] = []
+        tri_i: list[int] = []
+        tri_j: list[int] = []
+        tri_k: list[int] = []
 
-    base_half_w = 0.65 * dx_fm * float(width_scale)
-    base_half_t = 0.24 * dx_fm * float(width_scale)
+        for r_idx in range(n_pick):
+            line_idx = full_traj[:, r_idx, :]
+            in_box = (
+                (line_idx[:, 0] >= 0.5) & (line_idx[:, 0] <= nx - 1.5)
+                & (line_idx[:, 1] >= 0.5) & (line_idx[:, 1] <= ny - 1.5)
+                & (line_idx[:, 2] >= 0.5) & (line_idx[:, 2] <= nz - 1.5)
+            )
+            valid_pts = line_idx[in_box]
+            if len(valid_pts) < 4:
+                continue
 
-    for r_idx in range(n_pick):
-        line_idx = full_traj[:, r_idx, :]
-        in_box = (
-            (line_idx[:, 0] >= 0.5) & (line_idx[:, 0] <= nx - 1.5)
-            & (line_idx[:, 1] >= 0.5) & (line_idx[:, 1] <= ny - 1.5)
-            & (line_idx[:, 2] >= 0.5) & (line_idx[:, 2] <= nz - 1.5)
-        )
-        valid_pts = line_idx[in_box]
-        if len(valid_pts) < 4:
-            continue
+            u_line = _trilinear_sample(u_norm, valid_pts)
+            w_line = _trilinear_sample(w_norm_3d, valid_pts)
+            t_line = _trilinear_sample(t_norm_3d, valid_pts)
+            ox_line = _trilinear_sample(ox, valid_pts)
+            oy_line = _trilinear_sample(oy, valid_pts)
+            oz_line = _trilinear_sample(oz, valid_pts)
 
-        u_line = _trilinear_sample(u_norm, valid_pts)
-        b_line = _trilinear_sample(B_norm_3d, valid_pts)
-        h_line = _trilinear_sample(H_norm_3d, valid_pts)
-        ex_line = _trilinear_sample(Ex_3d, valid_pts)
-        ey_line = _trilinear_sample(Ey_3d, valid_pts)
-        ez_line = _trilinear_sample(Ez_3d, valid_pts)
+            pts_fm = (valid_pts + 0.5) * dx_fm
+            tangents = np.gradient(pts_fm, axis=0)
+            t_norm = np.linalg.norm(tangents, axis=1, keepdims=True) + 1e-300
+            t_hat = tangents / t_norm
 
-        pts_fm = (valid_pts + 0.5) * dx_fm
-        tangents = np.gradient(pts_fm, axis=0)
-        t_norm = np.linalg.norm(tangents, axis=1, keepdims=True) + 1e-300
-        t_hat = tangents / t_norm
+            O_vec = np.stack([ox_line, oy_line, oz_line], axis=1)
+            O_dot_t = np.sum(O_vec * t_hat, axis=1, keepdims=True)
+            O_perp = O_vec - O_dot_t * t_hat
+            op_norm = np.linalg.norm(O_perp, axis=1, keepdims=True)
 
-        E_vec = np.stack([ex_line, ey_line, ez_line], axis=1)
-        E_dot_t = np.sum(E_vec * t_hat, axis=1, keepdims=True)
-        E_perp = E_vec - E_dot_t * t_hat
-        ep_norm = np.linalg.norm(E_perp, axis=1, keepdims=True)
+            ref_up = np.zeros_like(t_hat)
+            ref_up[:, 2] = 1.0
+            alt_up = np.zeros_like(t_hat)
+            alt_up[:, 0] = 1.0
+            use_alt = np.abs(t_hat[:, 2:3]) > 0.9
+            ref_vec = np.where(use_alt, alt_up, ref_up)
+            geom_n = np.cross(t_hat, ref_vec)
+            geom_n /= np.linalg.norm(geom_n, axis=1, keepdims=True) + 1e-300
 
-        ref_up = np.zeros_like(t_hat)
-        ref_up[:, 2] = 1.0
-        alt_up = np.zeros_like(t_hat)
-        alt_up[:, 0] = 1.0
-        use_alt = np.abs(t_hat[:, 2:3]) > 0.9
-        ref_vec = np.where(use_alt, alt_up, ref_up)
-        geom_n = np.cross(t_hat, ref_vec)
-        geom_n /= np.linalg.norm(geom_n, axis=1, keepdims=True) + 1e-300
+            n_hat = np.where(op_norm > 1e-12 * max(float(np.max(op_norm)), 1.0), O_perp / (op_norm + 1e-300), geom_n)
+            b_hat = np.cross(t_hat, n_hat)
+            b_hat /= np.linalg.norm(b_hat, axis=1, keepdims=True) + 1e-300
 
-        n_hat = np.where(ep_norm > 1e-12 * max(float(np.max(ep_norm)), 1.0), E_perp / (ep_norm + 1e-300), geom_n)
-        b_hat = np.cross(t_hat, n_hat)
-        b_hat /= np.linalg.norm(b_hat, axis=1, keepdims=True) + 1e-300
+            w_half = base_half_w * (0.08 + 0.92 * np.power(np.clip(w_line, 0.0, 1.0), 0.6))
+            t_half = base_half_t * (0.08 + 0.92 * np.power(np.clip(t_line, 0.0, 1.0), 0.6))
 
-        w_half = base_half_w * (0.08 + 0.92 * np.power(np.clip(b_line, 0.0, 1.0), 0.6))
-        t_half = base_half_t * (0.08 + 0.92 * np.power(np.clip(h_line, 0.0, 1.0), 0.6))
+            p_tl = pts_fm - w_half[:, None] * n_hat + t_half[:, None] * b_hat
+            p_tr = pts_fm + w_half[:, None] * n_hat + t_half[:, None] * b_hat
+            p_br = pts_fm + w_half[:, None] * n_hat - t_half[:, None] * b_hat
+            p_bl = pts_fm - w_half[:, None] * n_hat - t_half[:, None] * b_hat
 
-        p_tl = pts_fm - w_half[:, None] * n_hat + t_half[:, None] * b_hat
-        p_tr = pts_fm + w_half[:, None] * n_hat + t_half[:, None] * b_hat
-        p_br = pts_fm + w_half[:, None] * n_hat - t_half[:, None] * b_hat
-        p_bl = pts_fm - w_half[:, None] * n_hat - t_half[:, None] * b_hat
+            v_offset = len(all_x)
+            n_seg = len(pts_fm)
+            for s_idx in range(n_seg):
+                c_val = float(np.clip(u_line[s_idx] / max(float(vmax_rel), 1e-4), 0.0, 1.0))
+                for corner in (p_tl[s_idx], p_tr[s_idx], p_br[s_idx], p_bl[s_idx]):
+                    all_x.append(float(corner[0]))
+                    all_y.append(float(corner[1]))
+                    all_z.append(float(corner[2]))
+                    all_intensity.append(c_val)
 
-        v_offset = len(all_x)
-        n_seg = len(pts_fm)
-        for s_idx in range(n_seg):
-            c_val = float(np.clip(u_line[s_idx] / max(float(vmax_rel), 1e-4), 0.0, 1.0))
-            for corner in (p_tl[s_idx], p_tr[s_idx], p_br[s_idx], p_bl[s_idx]):
-                all_x.append(float(corner[0]))
-                all_y.append(float(corner[1]))
-                all_z.append(float(corner[2]))
-                all_intensity.append(c_val)
+            for s_idx in range(n_seg - 1):
+                b0 = v_offset + 4 * s_idx
+                b1 = v_offset + 4 * (s_idx + 1)
+                for side in range(4):
+                    s_next = (side + 1) % 4
+                    v00 = b0 + side
+                    v01 = b0 + s_next
+                    v10 = b1 + side
+                    v11 = b1 + s_next
+                    tri_i.extend([v00, v00])
+                    tri_j.extend([v01, v11])
+                    tri_k.extend([v11, v10])
 
-        for s_idx in range(n_seg - 1):
-            b0 = v_offset + 4 * s_idx
-            b1 = v_offset + 4 * (s_idx + 1)
-            for side in range(4):
-                s_next = (side + 1) % 4
-                v00 = b0 + side
-                v01 = b0 + s_next
-                v10 = b1 + side
-                v11 = b1 + s_next
-                tri_i.extend([v00, v00])
-                tri_j.extend([v01, v11])
-                tri_k.extend([v11, v10])
-
-    if len(tri_i) > 0:
-        fig.add_trace(
-            go.Mesh3d(
+        if len(tri_i) > 0:
+            mesh_kwargs: dict[str, object] = dict(
                 x=all_x,
                 y=all_y,
                 z=all_z,
@@ -361,15 +382,27 @@ def build_ribbons_figure(
                 j=tri_j,
                 k=tri_k,
                 intensity=all_intensity,
-                colorscale="Turbo",
+                colorscale=colorscale_name,
                 cmin=0.0,
                 cmax=1.0,
-                opacity=0.92,
+                opacity=0.88 if is_pair else 0.92,
                 flatshading=False,
-                name="3D-ленты (B, H, u)",
-                colorbar=dict(title="u / (vmax·u_max)", len=0.7),
+                name=f"3D-ленты {field_key}",
+                showscale=show_colorbar,
             )
-        )
+            if show_colorbar:
+                mesh_kwargs["colorbar"] = dict(title=f"u ({field_key})", len=0.65, x=cbar_x)
+            fig.add_trace(go.Mesh3d(**mesh_kwargs))
+
+    if trace_field == "B + E":
+        _add_ribbon_bundle("B", "YlOrRd", True, 1.02)
+        _add_ribbon_bundle("E", "PuBuGn", True, 1.12)
+    elif trace_field == "H + D":
+        _add_ribbon_bundle("H", "YlOrRd", True, 1.02)
+        _add_ribbon_bundle("D", "PuBuGn", True, 1.12)
+    else:
+        key = trace_field if trace_field in field_catalog else "B"
+        _add_ribbon_bundle(key, "Turbo", True, 1.02)
 
     if show_crosses:
         arm = 4.0 * dx_fm
@@ -396,7 +429,7 @@ def build_ribbons_figure(
 
     box_fm = nx * dx_fm
     fig.update_layout(
-        title="3D-ленты напряжённости (ширина ~ |B|, толщина ~ |H|, цвет — плотность энергии u)",
+        title=f"3D-ленты напряжённости [{trace_field}] (цвет — плотность энергии u)",
         scene=dict(
             xaxis=dict(title="x (фм)", range=[0.0, box_fm]),
             yaxis=dict(title="y (фм)", range=[0.0, box_fm]),
@@ -407,6 +440,9 @@ def build_ribbons_figure(
         margin=dict(l=0, r=0, b=0, t=45),
     )
     return fig
+
+
+
 def build_isosurface_figure(
     u_3d: np.ndarray,
     dx_fm: float,

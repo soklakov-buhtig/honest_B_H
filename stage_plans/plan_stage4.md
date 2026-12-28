@@ -99,4 +99,5 @@ $$Q_H(t) = \frac{\mathcal{H}_m(t)}{\Phi_B^2(t)}, \qquad \mathcal{H}_m(t) = \int_
   - при $\beta_{\mathrm{ext}} = 0$ на старте ($t = 0$) внутри `interior` безразмерные дивергенции: $\dfrac{\max\lvert\nabla\cdot\mathbf{B}\rvert}{B_0 / \Delta x} < 10^{-14}$ и $\dfrac{\max\lvert\nabla\cdot\mathbf{D}\rvert}{D_0 / \Delta x} < 10^{-14}$;
   - в эволюции ($20$ шагов на $48^3$ или $64^3$, `sponge`): $\dfrac{\max\lvert\nabla\cdot\mathbf{B}\rvert}{B_0 / \Delta x} < 10^{-13}$ в `interior` (для любых $\beta_{\mathrm{ext}}$) и при $\beta_{\mathrm{ext}} = 0$ $\dfrac{\max\lvert\nabla\cdot\mathbf{D}\rvert}{D_0 / \Delta x} < 10^{-12}$ во внутренней зоне с отступом $2$ ячейки от кромки `sponge` (`pad+2 : N-pad-2`);
   - на периодической сетке $32^3$ ($30$ шагов, $0.35\,E_\infty$) относительная осцилляция/дрейф энергии $< 1.5\times 10^{-2}$.
-- Выполнена серия ручных прогонов по топологиям $(1, 1)$, $(2, 5)$, $(3, 8)$ и параметру оптической линзы $\beta_{\mathrm{ext}}$ с фиксацией результатов в \stage4_report.md` и автотестах `tests/test_stage4.py`.
+- Выполнена серия ручных прогонов по топологиям $(1, 1)$, $(2, 5)$, $(3, 8)$ и параметру оптической линзы $\beta_{\mathrm{ext}}$ с фиксацией результатов в `stage4_report.md` и автотестах `tests/test_stage4.py`.
+

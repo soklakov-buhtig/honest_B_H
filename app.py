@@ -38,15 +38,16 @@ from solver import (
 
 
 st.set_page_config(
-    page_title="honest_B_H — 3D Maxwell–Plebanski Solver (Stage 0–1)",
+    page_title="honest_B_H — 3D Maxwell–Plebanski FDTD Solver",
     layout="wide",
 )
 
-st.title("honest_B_H — 3D FDTD Солвер (Stage 0–1: Линейная динамика и открытые границы)")
+st.title("honest_B_H — 3D FDTD Солвер Борна—Инфельда—Плебаньского")
 st.caption(
-    "Честная 3D Yee-сетка (E, B, D, H). Режим Stage 0–1: слабый предел (E << E_∞), "
-    "периодические границы или поглощающий слой (sponge), бездивергентные 3D-пакеты."
+    "Честная 3D Yee-сетка (E, B, D, H): линейный предел (E << E_∞), нелинейная конституция L(F, G), "
+    "3D-пакеты, тороидально-полоидальные вихри и поглощающие границы (sponge)."
 )
+
 
 
 # --- Боковая панель управления ---

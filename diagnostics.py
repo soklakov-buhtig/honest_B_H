@@ -425,12 +425,16 @@ def effective_polarization_charge_profile(
     radii_fm: list[float] | tuple[float, ...],
 ) -> list[float]:
     """
-    Вычисляет эффективный связанный (поляризационный) заряд q_eff(R_k) / e
-    внутри вложенных эйлеровых сфер радиусов R_k (в фм) вокруг центра масс энергии:
+    Вычисляет безразмерный связанный (поляризационный) поток q_eff(R_k) / Q_0
+    внутри вложенных эйлеровых сфер радиусов R_k (в фм) вокруг центра масс энергии,
+    нормированный на собственный масштаб модели Q_0 = eps0 * E_inf * r_vac^2:
       q_eff(R) = int_{V_R} eps0 * div(E) dV = -int_{V_R} div(D - eps0 * E) dV
     (при этом свободный заряд строго равен нулю: div D = 0).
     """
-    from constants import E_CHARGE, EPS0
+    from constants import EPS0, fm_to_m
+
+    r_vac_m = float(fm_to_m(R_VAC_FM))
+    q0_scale = EPS0 * constitutive.e_inf * (r_vac_m * r_vac_m)
 
     u_density = _synchronized_energy_density(grid, constitutive)
     u_int = u_density[grid.interior_slice]
@@ -475,9 +479,9 @@ def effective_polarization_charge_profile(
     r2_sub = r2_grid[sl_in]
     cell_vol = grid.dx * grid.dy * grid.dz
 
-    charges_e: list[float] = []
+    charges_norm: list[float] = []
     for r_fm in radii_fm:
         q_coulomb = float(np.sum(rho_sub[r2_sub <= (float(r_fm) ** 2)]) * cell_vol)
-        charges_e.append(q_coulomb / E_CHARGE)
+        charges_norm.append(q_coulomb / q0_scale)
 
-    return charges_e
+    return charges_norm

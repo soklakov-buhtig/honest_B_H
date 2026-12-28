@@ -15,8 +15,11 @@ import streamlit as st
 from constants import C_LIGHT, CFL_MAX_3D, E_INF
 from constitutive import BornInfeldConstitutive
 from diagnostics import (
+    _synchronized_energy_density,
     check_grid_resolution_warnings,
+    dynamic_hopf_indicator,
     effective_core_radius,
+    effective_polarization_charge_profile,
     field_extrema_in_interior,
     interior_energy,
     magnetic_helicity_from_potential,
@@ -34,6 +37,12 @@ from solver import (
     init_plane_wave,
     init_standing_wave,
     init_toroidal_vortex,
+)
+from visualization import (
+    build_isosurface_figure,
+    build_point_cloud_figure,
+    build_ribbons_figure,
+    find_energy_centers_fm,
 )
 
 
@@ -62,9 +71,8 @@ with st.sidebar:
             "3D Gaussian wave packet",
             "3D Toroidal-poloidal vortex",
         ],
-        index=0,
+        index=4,
     )
-
 
     default_bc_idx = 0 if scenario == "Linear plane wave" else 1
     boundary = st.selectbox(
@@ -74,7 +82,9 @@ with st.sidebar:
     )
 
     st.header("2. Сетка и время")
-    default_grid_idx = 4 if scenario == "3D Gaussian wave packet" else 2
+    default_grid_idx = (
+        4 if scenario in ("3D Gaussian wave packet", "3D Toroidal-poloidal vortex") else 2
+    )
     grid_n = st.selectbox(
         "Размер кубической сетки (N³)", options=[16, 24, 32, 48, 64], index=default_grid_idx
     )
@@ -88,7 +98,7 @@ with st.sidebar:
         value=0.50,
         step=0.05,
     )
-    n_steps = st.slider("Количество шагов по времени", min_value=10, max_value=300, value=80, step=10)
+    n_steps = st.slider("Количество шагов по времени", min_value=10, max_value=300, value=10, step=10)
 
     if boundary == "sponge":
         max_pad = max(2, grid_n // 4)
@@ -113,7 +123,7 @@ with st.sidebar:
     st.header("3. Конституция L(F, G)")
     const_mode = st.radio(
         "Режим среды",
-        options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2–3)"],
+        options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2–4)"],
         index=1 if scenario in ("Nonlinear standing wave", "3D Toroidal-poloidal vortex") else 0,
     )
     linear_limit = const_mode.startswith("Linear")
@@ -155,13 +165,21 @@ with st.sidebar:
         value=default_amp,
     )
 
+    p_toroidal = 2
+    q_poloidal = 5
     if scenario == "3D Toroidal-poloidal vortex":
         vortex_radius_cells = st.slider(
             "Радиус ядра вихря R₀ (ячеек)", min_value=3.0, max_value=12.0, value=4.5, step=0.5
         )
-        twist_kappa = st.slider(
-            "Параметр зацепления (крутка κ)", min_value=0.0, max_value=1.0, value=0.5, step=0.1
-        )
+        col_pq1, col_pq2 = st.columns(2)
+        with col_pq1:
+            p_toroidal = int(
+                st.number_input("Тороидальные витки p", min_value=1, max_value=12, value=2, step=1)
+            )
+        with col_pq2:
+            q_poloidal = int(
+                st.number_input("Полоидальные витки q", min_value=0, max_value=20, value=5, step=1)
+            )
         vortex_mode = st.radio(
             "Тип 3D-вихря",
             options=["Mixed EM vortex (G ≠ 0)", "Pure magnetic vortex (D⁰ = 0)"],
@@ -261,7 +279,8 @@ if run_clicked:
             constitutive=const,
             amplitude_ratio=amp_ratio,
             radius_fm=vortex_radius_cells * grid.dx_fm,
-            twist_kappa=twist_kappa,
+            p_toroidal=p_toroidal,
+            q_poloidal=q_poloidal,
             include_electric=vortex_mode.startswith("Mixed"),
         )
     else:
@@ -279,6 +298,17 @@ if run_clicked:
     energy_history: list[float] = [energy_0]
     r_eff_0 = effective_core_radius(grid, const)
     r_eff_history: list[float] = [r_eff_0]
+
+    r0_fm_val = float(vortex_radius_cells * grid.dx_fm)
+    charge_radii_fm = [round(mult * r0_fm_val, 2) for mult in (0.5, 1.0, 1.5, 2.0, 3.0)]
+    charge_history: list[list[float]] = [
+        effective_polarization_charge_profile(grid, const, charge_radii_fm)
+    ]
+    hopf_history: list[float] = [dynamic_hopf_indicator(grid)]
+
+    u_init_3d = _synchronized_energy_density(grid, const)
+    init_centers = find_energy_centers_fm(u_init_3d, dx_fm=grid.dx_fm, max_centers=1)
+    initial_center_fm = (init_centers[0][0], init_centers[0][1], init_centers[0][2])
 
     helicity_0 = (
         magnetic_helicity_from_potential(grid, *wave_info["A_edges"])
@@ -308,8 +338,11 @@ if run_clicked:
         en_now = interior_energy(grid, const)
         energy_history.append(en_now)
         r_eff_history.append(effective_core_radius(grid, const))
+        charge_history.append(
+            effective_polarization_charge_profile(grid, const, charge_radii_fm)
+        )
+        hopf_history.append(dynamic_hopf_indicator(grid))
 
-        # Отслеживаем центр масс строго до касания фронтом границы interior_slice
         if tracking_cm and is_packet:
             z_cm_now, edge_frac = packet_energy_center_z(grid, const, background_B_T=bg_B_vec)
             if edge_frac < 0.01:
@@ -326,6 +359,7 @@ if run_clicked:
     energy_end = energy_history[-1]
     divB_end, divD_end = max_divergences(grid)
     extrema_end = field_extrema_in_interior(grid, const)
+    u_end_3d = _synchronized_energy_density(grid, const)
 
     if scenario == "Linear plane wave":
         v_meas = measure_phase_velocity(
@@ -351,8 +385,6 @@ if run_clicked:
             v_meas = float("nan")
         speed_label = "Групповая скорость v_g / c"
 
-
-
     st.session_state["stage0_result"] = {
         "scenario": scenario,
         "boundary": boundary,
@@ -364,6 +396,8 @@ if run_clicked:
         "n_steps": n_steps,
         "eta": eta,
         "pol_deg": pol_deg,
+        "p_toroidal": p_toroidal,
+        "q_poloidal": q_poloidal,
         "E0": wave_info["E0"],
         "speed_label": speed_label,
         "v_ratio": v_meas / C_LIGHT if np.isfinite(v_meas) else float("nan"),
@@ -375,19 +409,26 @@ if run_clicked:
         "r_eff_0": r_eff_0,
         "r_eff_end": r_eff_history[-1],
         "r_eff_history": r_eff_history,
+        "charge_radii_fm": charge_radii_fm,
+        "charge_history": charge_history,
+        "hopf_history": hopf_history,
         "helicity_0": helicity_0,
         "extrema_end": extrema_end,
         "divB_end": divB_end,
         "divD_end": divD_end,
+        "u_3d": u_end_3d.copy(),
+        "initial_center_fm": initial_center_fm,
         "Ex": grid.Ex.copy(),
         "Ey": grid.Ey.copy(),
+        "Ez": grid.Ez.copy(),
         "Bx": (grid.Bx - bg_B_vec[0]).copy() if bg_B_vec is not None else grid.Bx.copy(),
         "By": (grid.By - bg_B_vec[1]).copy() if bg_B_vec is not None else grid.By.copy(),
-        "Ez": grid.Ez.copy(),
         "Bz": (grid.Bz - bg_B_vec[2]).copy() if bg_B_vec is not None else grid.Bz.copy(),
+        "Hx": grid.Hx.copy(),
+        "Hy": grid.Hy.copy(),
+        "Hz": grid.Hz.copy(),
         "warnings": check_grid_resolution_warnings(grid),
     }
-
 
 # --- Отображение результатов из session_state ---
 if "stage0_result" not in st.session_state:
@@ -542,90 +583,142 @@ else:
         st.plotly_chart(fig_2d, use_container_width=True)
 
     with tab3:
-        stride = 2 if N > 32 else 1
-        Ez_arr = res["Ez"] if "Ez" in res else np.zeros_like(res["Ex"])
-        e_scale_3d = res["E0"] if res["E0"] > 0.0 else E_INF
-        E_mag = np.sqrt(res["Ex"] ** 2 + res["Ey"] ** 2 + Ez_arr ** 2) / e_scale_3d
-        E_sub = E_mag[::stride, ::stride, ::stride]
-        v_max = float(np.max(E_sub))
-
-        col_3d_1, col_3d_2 = st.columns([2, 1])
-        with col_3d_1:
-            st.caption(
-                f"3D-визуализация |E| / E₀ (stride = {stride}). "
-                f"Текущий максимум на сетке рендера: **{v_max:.3e}**."
-            )
-        with col_3d_2:
-            iso_rel_min = st.slider(
-                "Нижний порог изоповерхности (доля от текущего max)",
-                min_value=0.10,
-                max_value=0.80,
-                value=0.30,
-                step=0.05,
-            )
-
-        coords_sub = z_coords_fm[::stride]
-        X_g, Y_g, Z_g = np.meshgrid(coords_sub, coords_sub, coords_sub, indexing="ij")
-
-        fig_3d = go.Figure()
-        if v_max > 0.0:
-            fig_3d.add_trace(
-                go.Isosurface(
-                    x=X_g.flatten(),
-                    y=Y_g.flatten(),
-                    z=Z_g.flatten(),
-                    value=E_sub.flatten(),
-                    isomin=iso_rel_min * v_max,
-                    isomax=0.90 * v_max,
-                    surface_count=3,
-                    opacity=0.6,
-                    colorscale="Viridis",
-                    colorbar=dict(title="|E| / E₀"),
-                )
-            )
+        u_3d = res.get("u_3d")
+        if u_3d is None or float(np.max(u_3d)) <= 0.0:
+            st.warning("Плотность энергии в боксе равна нулю — 3D-сцена не построена.")
         else:
-            st.warning("Поле в боксе тождественно равно нулю — изоповерхности не построены.")
-
-        if pad > 0:
-            p0 = pad * res["dx_fm"]
-            p1 = (N - pad - 1) * res["dx_fm"]
-            edges = [
-                ([p0, p1], [p0, p0], [p0, p0]), ([p0, p1], [p1, p1], [p0, p0]),
-                ([p0, p1], [p0, p0], [p1, p1]), ([p0, p1], [p1, p1], [p1, p1]),
-                ([p0, p0], [p0, p1], [p0, p0]), ([p1, p1], [p0, p1], [p0, p0]),
-                ([p0, p0], [p0, p1], [p1, p1]), ([p1, p1], [p0, p1], [p1, p1]),
-                ([p0, p0], [p0, p0], [p0, p1]), ([p1, p1], [p0, p0], [p0, p1]),
-                ([p0, p0], [p1, p1], [p0, p1]), ([p1, p1], [p1, p1], [p0, p1]),
-            ]
-            bx, by, bz = [], [], []
-            for ex, ey, ez in edges:
-                bx.extend([ex[0], ex[1], None])
-                by.extend([ey[0], ey[1], None])
-                bz.extend([ez[0], ez[1], None])
-            fig_3d.add_trace(
-                go.Scatter3d(
-                    x=bx,
-                    y=by,
-                    z=bz,
-                    mode="lines",
-                    line=dict(color="gray", width=2, dash="dash"),
-                    name="Граница interior",
-                    showlegend=True,
-                )
+            viz_mode = st.radio(
+                "Режим 3D-визуализации",
+                options=[
+                    "3D-ленты (ядро + корона)",
+                    "Изоповерхности (гладкие оболочки)",
+                    "Изоповерхности (облако точек)",
+                ],
+                horizontal=True,
             )
 
-        L_fm = float(res["box_size_fm"])
-        fig_3d.update_layout(
-            title="Изоповерхности |E| / E₀ в 3D-боксе",
-            scene=dict(
-                xaxis=dict(title="x (фм)", range=[0.0, L_fm]),
-                yaxis=dict(title="y (фм)", range=[0.0, L_fm]),
-                zaxis=dict(title="z (фм)", range=[0.0, L_fm]),
-                aspectmode="cube",
-            ),
-            height=540,
-        )
-        st.plotly_chart(fig_3d, use_container_width=True)
+            if viz_mode == "3D-ленты (ядро + корона)":
+                c_r1, c_r2, c_r3, c_r4 = st.columns(4)
+                with c_r1:
+                    seed_thr = st.slider(
+                        "Порог старта лент (доля u_max)",
+                        min_value=0.001,
+                        max_value=0.50,
+                        value=0.01,
+                        step=0.005,
+                        format="%.3f",
+                    )
+                with c_r2:
+                    vmax_rel = st.slider(
+                        "Потолок цвета vmax (доля u_max)",
+                        min_value=0.10,
+                        max_value=1.00,
+                        value=0.55,
+                        step=0.05,
+                    )
+                with c_r3:
+                    gamma_conc = st.slider(
+                        "Концентрация в ядре γ",
+                        min_value=0.0,
+                        max_value=2.0,
+                        value=1.0,
+                        step=0.1,
+                        help="0.0 — равномерно по объёму; 1.0 — пропорционально u; 2.0 — фокус в плотном ядре.",
+                    )
+                with c_r4:
+                    n_ribbons = st.slider(
+                        "Число 3D-лент", min_value=20, max_value=100, value=60, step=10
+                    )
+
+                fig_3d = build_ribbons_figure(
+                    u_3d=u_3d,
+                    Bx_3d=res["Bx"],
+                    By_3d=res["By"],
+                    Bz_3d=res["Bz"],
+                    Ex_3d=res["Ex"],
+                    Ey_3d=res["Ey"],
+                    Ez_3d=res.get("Ez", np.zeros_like(res["Ex"])),
+                    dx_fm=res["dx_fm"],
+                    Hx_3d=res.get("Hx"),
+                    Hy_3d=res.get("Hy"),
+                    Hz_3d=res.get("Hz"),
+                    n_ribbons=n_ribbons,
+                    n_steps_rk2=50,
+                    seed_threshold_rel=seed_thr,
+                    vmax_rel=vmax_rel,
+                    concentration_gamma=gamma_conc,
+                    show_crosses=True,
+                    initial_center_fm=res.get("initial_center_fm"),
+                )
+            elif viz_mode == "Изоповерхности (гладкие оболочки)":
+                c_i1, c_i2 = st.columns(2)
+                with c_i1:
+                    iso_min = st.slider(
+                        "Нижний порог изоповерхности (доля u_max)",
+                        min_value=0.05,
+                        max_value=0.80,
+                        value=0.25,
+                        step=0.05,
+                    )
+                with c_i2:
+                    iso_count = st.slider("Число слоёв изоповерхности", min_value=1, max_value=5, value=3)
+                stride = 2 if N > 32 else 1
+                fig_3d = build_isosurface_figure(
+                    u_3d=u_3d,
+                    dx_fm=res["dx_fm"],
+                    isomin_rel=iso_min,
+                    surface_count=iso_count,
+                    stride=stride,
+                )
+            else:
+                c_p1, c_p2 = st.columns(2)
+                with c_p1:
+                    pt_min = st.slider(
+                        "Порог облака точек (доля u_max)",
+                        min_value=0.01,
+                        max_value=0.60,
+                        value=0.05,
+                        step=0.02,
+                    )
+                with c_p2:
+                    pt_stride = st.slider("Шаг прореживания сетки", min_value=1, max_value=3, value=2 if N > 32 else 1)
+                fig_3d = build_point_cloud_figure(
+                    u_3d=u_3d,
+                    dx_fm=res["dx_fm"],
+                    min_rel=pt_min,
+                    stride=pt_stride,
+                )
+
+            if pad > 0:
+                p0 = pad * res["dx_fm"]
+                p1 = (N - pad) * res["dx_fm"]
+                edges = [
+                    ([p0, p1], [p0, p0], [p0, p0]), ([p0, p1], [p1, p1], [p0, p0]),
+                    ([p0, p1], [p0, p0], [p1, p1]), ([p0, p1], [p1, p1], [p1, p1]),
+                    ([p0, p0], [p0, p1], [p0, p0]), ([p1, p1], [p0, p1], [p0, p0]),
+                    ([p0, p0], [p0, p1], [p1, p1]), ([p1, p1], [p0, p1], [p1, p1]),
+                    ([p0, p0], [p0, p0], [p0, p1]), ([p1, p1], [p0, p0], [p0, p1]),
+                    ([p0, p0], [p1, p1], [p0, p1]), ([p1, p1], [p1, p1], [p0, p1]),
+                ]
+                bx, by, bz = [], [], []
+                for ex, ey, ez in edges:
+                    bx.extend([ex[0], ex[1], None])
+                    by.extend([ey[0], ey[1], None])
+                    bz.extend([ez[0], ez[1], None])
+                fig_3d.add_trace(
+                    go.Scatter3d(
+                        x=bx,
+                        y=by,
+                        z=bz,
+                        mode="lines",
+                        line=dict(color="gray", width=2, dash="dash"),
+                        name="Граница interior",
+                        showlegend=True,
+                    )
+                )
+
+            st.plotly_chart(fig_3d, use_container_width=True)
+
 
     with tab4:
         if "extrema_end" in res:
@@ -674,3 +767,41 @@ else:
             )
             st.plotly_chart(fig_r, use_container_width=True)
 
+
+        if "charge_history" in res and "charge_radii_fm" in res:
+            ch_arr = np.array(res["charge_history"], dtype=np.float64)
+            fig_q = go.Figure()
+            for r_idx, r_val in enumerate(res["charge_radii_fm"]):
+                fig_q.add_trace(
+                    go.Scatter(
+                        x=steps_axis,
+                        y=ch_arr[:, r_idx],
+                        mode="lines",
+                        name=f"R = {r_val:.2f} фм",
+                    )
+                )
+            fig_q.update_layout(
+                title="Эволюция связанного поляризационного заряда q_eff(R_k, t) / e (при ∇·D = 0)",
+                xaxis_title="Шаг времени",
+                yaxis_title="Эффективный заряд q_eff / e",
+                height=360,
+            )
+            st.plotly_chart(fig_q, use_container_width=True)
+
+        if "hopf_history" in res:
+            fig_h = go.Figure(
+                data=go.Scatter(
+                    x=steps_axis,
+                    y=res["hopf_history"],
+                    mode="lines",
+                    line=dict(color="teal"),
+                    name="Q_H(t) (индикатор Хопфа)",
+                )
+            )
+            fig_h.update_layout(
+                title="Качественный индикатор инварианта зацепления Q_H(t) = H_m(t) / Φ_B(t)²",
+                xaxis_title="Шаг времени",
+                yaxis_title="Индикатор Q_H(t)",
+                height=320,
+            )
+            st.plotly_chart(fig_h, use_container_width=True)

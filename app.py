@@ -30,6 +30,16 @@ from diagnostics import (
     packet_energy_center_z,
 )
 from grid import YeeGrid3D
+
+from plots_2d import (
+    build_1d_profile_figure,
+    build_2d_slice_figure,
+    build_charge_history_figure,
+    build_energy_history_figure,
+    build_hopf_history_figure,
+    build_radius_history_figure,
+)
+
 from solver import (
     FDTDMaxwellSolver,
     init_gaussian_packet,
@@ -493,60 +503,11 @@ else:
             "Энергия во времени",
         ]
     )
-
     N = res["grid_n"]
-    z_coords_fm = np.arange(N) * res["dx_fm"]
-    mid = N // 2
     pad = res["sponge_layers"]
 
     with tab1:
-        e_scale_1d = res["E0"] if res["E0"] > 0.0 else E_INF
-        fig_1d = go.Figure()
-        fig_1d.add_trace(
-            go.Scatter(
-                x=z_coords_fm,
-                y=res["Ex"][mid, mid, :] / e_scale_1d,
-                mode="lines+markers",
-                name="Ex / E₀",
-            )
-        )
-        fig_1d.add_trace(
-            go.Scatter(
-                x=z_coords_fm,
-                y=res["Ey"][mid, mid, :] / e_scale_1d,
-                mode="lines+markers",
-                name="Ey / E₀",
-            )
-        )
-        fig_1d.add_trace(
-            go.Scatter(
-                x=z_coords_fm,
-                y=(res["By"][mid, mid, :] * C_LIGHT) / e_scale_1d,
-                mode="lines",
-                line=dict(dash="dash"),
-                name="c·By / E₀",
-            )
-        )
-        fig_1d.add_trace(
-            go.Scatter(
-                x=z_coords_fm,
-                y=(res["Bx"][mid, mid, :] * C_LIGHT) / e_scale_1d,
-                mode="lines",
-                line=dict(dash="dot"),
-                name="c·Bx / E₀",
-            )
-        )
-        if pad > 0:
-            fig_1d.add_vline(x=pad * res["dx_fm"], line_dash="dash", line_color="gray")
-            fig_1d.add_vline(x=(N - pad) * res["dx_fm"], line_dash="dash", line_color="gray")
-
-        fig_1d.update_layout(
-            title=f"{res['scenario']}: профиль вдоль оси z после {res['n_steps']} шагов",
-            xaxis_title="z (фм)",
-            yaxis_title="Нормированная амплитуда",
-            height=420,
-        )
-        st.plotly_chart(fig_1d, use_container_width=True)
+        st.plotly_chart(build_1d_profile_figure(res), use_container_width=True)
 
     with tab2:
         col_c1, col_c2 = st.columns([2, 1])
@@ -557,44 +518,11 @@ else:
         with col_c2:
             normalize_2d = st.checkbox("Нормировать на амплитуду (E₀ или B₀)", value=False)
 
-        raw_slice = res[field_choice][:, mid, :].T
-        if normalize_2d:
-            scale = res["E0"] if field_choice.startswith("E") else (res["E0"] / C_LIGHT)
-            slice_2d = raw_slice / scale
-            cbar_title = f"{field_choice} / {'E₀' if field_choice.startswith('E') else 'B₀'}"
-        else:
-            slice_2d = raw_slice
-            unit = "В/м" if field_choice.startswith("E") else "Тл"
-            cbar_title = f"{field_choice} ({unit})"
+        st.plotly_chart(
+            build_2d_slice_figure(res, field_choice=field_choice, normalize_2d=normalize_2d),
+            use_container_width=True,
+        )
 
-        fig_2d = go.Figure(
-            data=go.Heatmap(
-                z=slice_2d,
-                x=z_coords_fm,
-                y=z_coords_fm,
-                colorscale="RdBu",
-                zmid=0.0,
-                colorbar=dict(title=cbar_title),
-            )
-        )
-        if pad > 0:
-            p0 = pad * res["dx_fm"]
-            p1 = (N - pad - 1) * res["dx_fm"]
-            fig_2d.add_shape(
-                type="rect",
-                x0=p0,
-                y0=p0,
-                x1=p1,
-                y1=p1,
-                line=dict(color="black", width=1.5, dash="dash"),
-            )
-        fig_2d.update_layout(
-            title=f"Срез {field_choice} в плоскости XZ (y = {mid * res['dx_fm']:.1f} фм)",
-            xaxis_title="x (фм)",
-            yaxis_title="z (фм)",
-            height=460,
-        )
-        st.plotly_chart(fig_2d, use_container_width=True)
 
     with tab3:
         u_3d = res.get("u_3d")
@@ -759,77 +687,13 @@ else:
                 f"начальная спиральность **H_m(0) = {res.get('helicity_0', 0.0):.3e} Тл²·м⁴**."
             )
 
-        steps_axis = np.arange(len(res["energy_history"]))
-        trace_mode = "lines+markers" if len(steps_axis) <= 15 else "lines"
-        en_norm = np.array(res["energy_history"]) / max(res["energy_0"], 1e-300)
-        fig_en = go.Figure(
-            data=go.Scatter(
-                x=steps_axis,
-                y=en_norm,
-                mode=trace_mode,
-                name="E_int(t) / E_int(0)",
-            )
-        )
-        fig_en.update_layout(
-            title="Динамика энергии во внутренней рабочей области (interior)",
-            xaxis_title="Шаг времени",
-            yaxis_title="Относительная энергия E_int(t) / E_int(0)",
-            height=360,
-        )
-        st.plotly_chart(fig_en, use_container_width=True)
+        st.plotly_chart(build_energy_history_figure(res), use_container_width=True)
 
         if "r_eff_history" in res:
-            fig_r = go.Figure(
-                data=go.Scatter(
-                    x=steps_axis,
-                    y=res["r_eff_history"],
-                    mode=trace_mode,
-                    line=dict(color="darkorange"),
-                    name="R_eff(t) (фм)",
-                )
-            )
-            fig_r.update_layout(
-                title="Эволюция эффективного радиуса ядра R_eff(t) в interior",
-                xaxis_title="Шаг времени",
-                yaxis_title="Радиус R_eff (фм)",
-                height=340,
-            )
-            st.plotly_chart(fig_r, use_container_width=True)
+            st.plotly_chart(build_radius_history_figure(res), use_container_width=True)
 
         if "charge_history" in res and "charge_radii_fm" in res:
-            ch_arr = np.array(res["charge_history"], dtype=np.float64)
-            fig_q = go.Figure()
-            for r_idx, r_val in enumerate(res["charge_radii_fm"]):
-                fig_q.add_trace(
-                    go.Scatter(
-                        x=steps_axis,
-                        y=ch_arr[:, r_idx],
-                        mode=trace_mode,
-                        name=f"R = {r_val:.2f} фм",
-                    )
-                )
-            fig_q.update_layout(
-                title="Эволюция связанного поляризационного заряда q_eff(R_k, t) / Q₀ (при ∇·D = 0)",
-                xaxis_title="Шаг времени",
-                yaxis_title="Нормированный поток q_eff / Q₀",
-                height=360,
-            )
-            st.plotly_chart(fig_q, use_container_width=True)
+            st.plotly_chart(build_charge_history_figure(res), use_container_width=True)
 
         if "hopf_history" in res:
-            fig_h = go.Figure(
-                data=go.Scatter(
-                    x=steps_axis,
-                    y=res["hopf_history"],
-                    mode=trace_mode,
-                    line=dict(color="teal"),
-                    name="Q_H(t) (индикатор Хопфа)",
-                )
-            )
-            fig_h.update_layout(
-                title="Качественный индикатор инварианта зацепления Q_H(t) = H_m(t) / Φ_B(t)²",
-                xaxis_title="Шаг времени",
-                yaxis_title="Индикатор Q_H(t)",
-                height=320,
-            )
-            st.plotly_chart(fig_h, use_container_width=True)
+            st.plotly_chart(build_hopf_history_figure(res), use_container_width=True)

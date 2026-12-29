@@ -96,10 +96,13 @@ with st.sidebar:
         4 if scenario in ("3D Gaussian wave packet", "3D Toroidal-poloidal vortex") else 2
     )
     grid_n = st.selectbox(
-        "Размер кубической сетки (N³)", options=[16, 24, 32, 48, 64], index=default_grid_idx
+        "Размер кубической сетки (N³)",
+        options=[16, 24, 32, 48, 64, 128, 256],
+        index=default_grid_idx,
     )
+    default_box_fm = 10.0 if scenario == "3D Toroidal-poloidal vortex" else float(grid_n)
     box_size_fm = st.number_input(
-        "Размер бокса L (фм)", min_value=1.0, max_value=2000.0, value=float(grid_n), step=4.0
+        "Размер бокса L (фм)", min_value=1.0, max_value=2000.0, value=default_box_fm, step=2.0
     )
     cfl = st.slider(
         "Число Куранта (C_CFL)",
@@ -108,15 +111,16 @@ with st.sidebar:
         value=0.50,
         step=0.05,
     )
-    n_steps = st.slider("Количество шагов по времени", min_value=10, max_value=300, value=10, step=10)
+    n_steps = st.slider("Количество шагов по времени", min_value=1, max_value=300, value=10, step=1)
 
     if boundary == "sponge":
         max_pad = max(2, grid_n // 4)
+        default_pad = 2 if scenario == "3D Toroidal-poloidal vortex" else min(8, max_pad)
         sponge_layers = st.slider(
             "Толщина слоя sponge N_pad (ячеек)",
             min_value=2,
             max_value=max_pad,
-            value=min(8, max_pad),
+            value=default_pad,
             step=1,
         )
         sponge_gamma_dt = st.slider(
@@ -138,11 +142,12 @@ with st.sidebar:
     )
     linear_limit = const_mode.startswith("Linear")
 
+    default_eta = 0.0 if scenario == "3D Toroidal-poloidal vortex" else 1.0
     eta = st.slider(
         "Параметр двулучепреломления η",
         min_value=0.0,
         max_value=2.0,
-        value=1.0,
+        value=default_eta,
         step=0.05,
         help="η = 1 — полный классический BI (без двулучепреломления); η = 0 — скалярный BI.",
     )
@@ -165,7 +170,7 @@ with st.sidebar:
     st.header("4. Параметры волны / вихря")
     amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.35, 0.5, 0.995]
     default_amp = (
-        0.35
+        0.995
         if scenario == "3D Toroidal-poloidal vortex"
         else (0.1 if scenario == "Nonlinear standing wave" else 1e-6)
     )
@@ -175,23 +180,42 @@ with st.sidebar:
         value=default_amp,
     )
 
-    p_toroidal = 2
-    q_poloidal = 5
+    p_toroidal = 0
+    q_poloidal = 1
+    envelope_type = "toroidal"
+    tube_aspect_ratio = 0.45
     if scenario == "3D Toroidal-poloidal vortex":
         vortex_radius_cells = st.slider(
-            "Радиус ядра вихря R₀ (ячеек)", min_value=3.0, max_value=12.0, value=4.5, step=0.5
+            "Радиус кольца / ядра вихря R₀ (ячеек)", min_value=3.0, max_value=32.0, value=10.0, step=0.5
         )
+        envelope_label = st.radio(
+            "Форма огибающей вихря",
+            options=["Кольцевая тороидальная (бублик)", "Сферическая (сферомак)"],
+            index=0,
+            horizontal=True,
+        )
+        envelope_type = "toroidal" if envelope_label.startswith("Кольцевая") else "spherical"
+        if envelope_type == "toroidal":
+            tube_aspect_ratio = st.slider(
+                "Толщина трубки тора (a / R₀)",
+                min_value=0.15,
+                max_value=0.65,
+                value=0.45,
+                step=0.05,
+                help="Отношение радиуса сечения трубки a к радиусу кольца R₀ (при > 0.65 дырка в центре закрывается).",
+            )
         col_pq1, col_pq2 = st.columns(2)
         with col_pq1:
             p_toroidal = int(
-                st.number_input("Тороидальные витки p", min_value=0, max_value=12, value=2, step=1)
+                st.number_input("Тороидальные витки p", min_value=0, max_value=12, value=0, step=1)
             )
         with col_pq2:
             q_poloidal = int(
-                st.number_input("Полоидальные витки q", min_value=0, max_value=20, value=5, step=1)
+                st.number_input("Полоидальные витки q", min_value=0, max_value=20, value=1, step=1)
             )
         if (p_toroidal + q_poloidal) < 1:
             st.error("Сумма витков p + q должна быть ≥ 1 (например, (1, 0) или (0, 1)).")
+
         vortex_mode = st.radio(
             "Тип 3D-вихря",
             options=["Mixed EM vortex (G ≠ 0)", "Pure magnetic vortex (D⁰ = 0)"],
@@ -302,7 +326,10 @@ if init_clicked or run_clicked:
             p_toroidal=p_toroidal,
             q_poloidal=q_poloidal,
             include_electric=vortex_mode.startswith("Mixed"),
+            envelope_type=envelope_type,
+            tube_aspect_ratio=tube_aspect_ratio,
         )
+
     else:
         wave_info = init_gaussian_packet(
             grid=grid,
@@ -419,6 +446,8 @@ if init_clicked or run_clicked:
         "pol_deg": pol_deg,
         "p_toroidal": p_toroidal,
         "q_poloidal": q_poloidal,
+        "envelope_type": envelope_type,
+        "tube_aspect_ratio": tube_aspect_ratio,
         "E0": wave_info["E0"],
         "speed_label": speed_label,
         "v_ratio": v_meas / C_LIGHT if np.isfinite(v_meas) else float("nan"),

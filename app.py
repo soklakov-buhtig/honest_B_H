@@ -230,7 +230,14 @@ with st.sidebar:
                 )
         pol_deg = st.slider("Угол поляризации (градусы)", min_value=0, max_value=90, value=0, step=15)
 
-    run_clicked = st.button("▶ Run simulation", type="primary", use_container_width=True)
+    invalid_pq = scenario == "3D Toroidal-poloidal vortex" and (p_toroidal + q_poloidal) < 1
+    init_clicked = st.button(
+        "⚡ Инициализировать (t = 0)", use_container_width=True, disabled=invalid_pq
+    )
+    run_clicked = st.button(
+        "▶ Run simulation", type="primary", use_container_width=True, disabled=invalid_pq
+    )
+
 
 
 # --- Запуск расчёта ТОЛЬКО по нажатию кнопки ---
@@ -753,7 +760,7 @@ else:
             )
 
         steps_axis = np.arange(len(res["energy_history"]))
-         trace_mode = "lines+markers" if len(steps_axis) <= 15 else "lines"
+        trace_mode = "lines+markers" if len(steps_axis) <= 15 else "lines"
         en_norm = np.array(res["energy_history"]) / max(res["energy_0"], 1e-300)
         fig_en = go.Figure(
             data=go.Scatter(

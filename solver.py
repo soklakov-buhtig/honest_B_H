@@ -393,32 +393,10 @@ def init_toroidal_vortex(
         vz = np.exp(-r2_3 * inv_2R2) * (q3 * (R0 * R0 - dx3 * dx3 - dy3 * dy3) / R0)
 
         return vx, vy, vz
-
-
-    # 1. Векторный потенциал A на рёбрах Yee -> B^{-1/2} = curl_from_edges(A)
-    Ax_raw, Ay_raw, Az_raw = _toroidal_poloidal_field(
-        i_half, j_int, k_int,
-        i_int, j_half, k_int,
-        i_int, j_int, k_half,
-    )
-    Bx_raw, By_raw, Bz_raw = grid.curl_from_edges(Ax_raw, Ay_raw, Az_raw)
-
-    B_peak_raw = float(np.max(np.sqrt(Bx_raw ** 2 + By_raw ** 2 + Bz_raw ** 2)))
-    if B_peak_raw <= 0.0:
-        raise RuntimeError("Нулевой ротор при генерации магнитного вихря.")
-
     B_target = (float(amplitude_ratio) * E_INF) / C_LIGHT
-    scale_A = B_target / B_peak_raw
 
-    Ax = Ax_raw * scale_A
-    Ay = Ay_raw * scale_A
-    Az = Az_raw * scale_A
-    grid.Bx[:] = Bx_raw * scale_A
-    grid.By[:] = By_raw * scale_A
-    grid.Bz[:] = Bz_raw * scale_A
-
-    # 2. Электрический потенциал C на гранях Yee -> D^0 = curl_from_faces(C)
     if include_electric:
+        # 1. Электрический потенциал C на гранях Yee -> D^0 = curl_from_faces(C)
         Cx_raw, Cy_raw, Cz_raw = _toroidal_poloidal_field(
             i_int, j_half, k_half,
             i_half, j_int, k_half,
@@ -437,13 +415,48 @@ def init_toroidal_vortex(
         grid.Dy[:] = Dy_raw * scale_C
         grid.Dz[:] = Dz_raw * scale_C
 
-        # Начальное приближение и точное нелинейное обращение D^0 -> E^0
+        # 2. Векторный потенциал A ~ D^0 на рёбрах Yee -> B^{-1/2} = curl_from_edges(A)
+        Bx_raw, By_raw, Bz_raw = grid.curl_from_edges(grid.Dx, grid.Dy, grid.Dz)
+
+        B_peak_raw = float(np.max(np.sqrt(Bx_raw ** 2 + By_raw ** 2 + Bz_raw ** 2)))
+        if B_peak_raw <= 0.0:
+            raise RuntimeError("Нулевой ротор при генерации магнитной обмотки вихря.")
+
+        scale_A = B_target / B_peak_raw
+        Ax = grid.Dx * scale_A
+        Ay = grid.Dy * scale_A
+        Az = grid.Dz * scale_A
+        grid.Bx[:] = Bx_raw * scale_A
+        grid.By[:] = By_raw * scale_A
+        grid.Bz[:] = Bz_raw * scale_A
+
+        # 3. Начальное приближение и точное нелинейное обращение D^0 -> E^0
         inv_eps0 = 1.0 / EPS0
         np.multiply(grid.Dx, inv_eps0, out=grid.Ex)
         np.multiply(grid.Dy, inv_eps0, out=grid.Ey)
         np.multiply(grid.Dz, inv_eps0, out=grid.Ez)
         constitutive.invert_D_to_E(grid)
     else:
+        # Резервный контрольный режим: только магнитный потенциал A на рёбрах Yee (D^0 = 0)
+        Ax_raw, Ay_raw, Az_raw = _toroidal_poloidal_field(
+            i_half, j_int, k_int,
+            i_int, j_half, k_int,
+            i_int, j_int, k_half,
+        )
+        Bx_raw, By_raw, Bz_raw = grid.curl_from_edges(Ax_raw, Ay_raw, Az_raw)
+
+        B_peak_raw = float(np.max(np.sqrt(Bx_raw ** 2 + By_raw ** 2 + Bz_raw ** 2)))
+        if B_peak_raw <= 0.0:
+            raise RuntimeError("Нулевой ротор при генерации магнитного вихря.")
+
+        scale_A = B_target / B_peak_raw
+        Ax = Ax_raw * scale_A
+        Ay = Ay_raw * scale_A
+        Az = Az_raw * scale_A
+        grid.Bx[:] = Bx_raw * scale_A
+        grid.By[:] = By_raw * scale_A
+        grid.Bz[:] = Bz_raw * scale_A
+
         grid.Dx.fill(0.0)
         grid.Dy.fill(0.0)
         grid.Dz.fill(0.0)

@@ -169,6 +169,8 @@ with st.sidebar:
     q_poloidal = 5
     if scenario == "3D Toroidal-poloidal vortex":
         vortex_radius_cells = st.slider(
+            "Радиус ядра вихря R₀ (ячеек)", min_value=3.0, max_value=12.0, value=4.5, step=0.5
+        )
         col_pq1, col_pq2 = st.columns(2)
         with col_pq1:
             p_toroidal = int(

@@ -169,17 +169,17 @@ with st.sidebar:
     q_poloidal = 5
     if scenario == "3D Toroidal-poloidal vortex":
         vortex_radius_cells = st.slider(
-            "Радиус ядра вихря R₀ (ячеек)", min_value=3.0, max_value=12.0, value=4.5, step=0.5
-        )
         col_pq1, col_pq2 = st.columns(2)
         with col_pq1:
             p_toroidal = int(
-                st.number_input("Тороидальные витки p", min_value=1, max_value=12, value=2, step=1)
+                st.number_input("Тороидальные витки p", min_value=0, max_value=12, value=2, step=1)
             )
         with col_pq2:
             q_poloidal = int(
                 st.number_input("Полоидальные витки q", min_value=0, max_value=20, value=5, step=1)
             )
+        if (p_toroidal + q_poloidal) < 1:
+            st.error("Сумма витков p + q должна быть ≥ 1 (например, (1, 0) или (0, 1)).")
         vortex_mode = st.radio(
             "Тип 3D-вихря",
             options=["Mixed EM vortex (G ≠ 0)", "Pure magnetic vortex (D⁰ = 0)"],

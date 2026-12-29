@@ -234,7 +234,8 @@ with st.sidebar:
 
 
 # --- Запуск расчёта ТОЛЬКО по нажатию кнопки ---
-if run_clicked:
+if init_clicked or run_clicked:
+    n_steps_eff = n_steps if run_clicked else 0
     grid = YeeGrid3D(
         nx=grid_n,
         ny=grid_n,
@@ -355,7 +356,8 @@ if run_clicked:
         if step % max(1, total // 20) == 0 or step == total:
             progress_bar.progress(step / total, text=f"Шаг {step} / {total}")
 
-    solver.run(n_steps=n_steps, progress_callback=_on_progress)
+    if n_steps_eff > 0:
+        solver.run(n_steps=n_steps_eff, progress_callback=_on_progress)
     progress_bar.empty()
 
     energy_end = energy_history[-1]
@@ -395,7 +397,7 @@ if run_clicked:
         "box_size_fm": box_size_fm,
         "dx_fm": grid.dx_fm,
         "dt": grid.dt,
-        "n_steps": n_steps,
+        "n_steps": n_steps_eff,
         "eta": eta,
         "pol_deg": pol_deg,
         "p_toroidal": p_toroidal,
@@ -751,12 +753,13 @@ else:
             )
 
         steps_axis = np.arange(len(res["energy_history"]))
+         trace_mode = "lines+markers" if len(steps_axis) <= 15 else "lines"
         en_norm = np.array(res["energy_history"]) / max(res["energy_0"], 1e-300)
         fig_en = go.Figure(
             data=go.Scatter(
                 x=steps_axis,
                 y=en_norm,
-                mode="lines",
+                mode=trace_mode,
                 name="E_int(t) / E_int(0)",
             )
         )
@@ -773,7 +776,7 @@ else:
                 data=go.Scatter(
                     x=steps_axis,
                     y=res["r_eff_history"],
-                    mode="lines",
+                    mode=trace_mode,
                     line=dict(color="darkorange"),
                     name="R_eff(t) (фм)",
                 )
@@ -786,7 +789,6 @@ else:
             )
             st.plotly_chart(fig_r, use_container_width=True)
 
-
         if "charge_history" in res and "charge_radii_fm" in res:
             ch_arr = np.array(res["charge_history"], dtype=np.float64)
             fig_q = go.Figure()
@@ -795,7 +797,7 @@ else:
                     go.Scatter(
                         x=steps_axis,
                         y=ch_arr[:, r_idx],
-                        mode="lines",
+                        mode=trace_mode,
                         name=f"R = {r_val:.2f} фм",
                     )
                 )
@@ -812,7 +814,7 @@ else:
                 data=go.Scatter(
                     x=steps_axis,
                     y=res["hopf_history"],
-                    mode="lines",
+                    mode=trace_mode,
                     line=dict(color="teal"),
                     name="Q_H(t) (индикатор Хопфа)",
                 )

@@ -277,10 +277,16 @@ def init_toroidal_vortex(
     q_poloidal: int = 5,
     include_electric: bool = True,
     center_fm: tuple[float, float, float] | None = None,
+    envelope_type: str = "spherical",
+    tube_aspect_ratio: float = 0.45,
 ) -> dict[str, object]:
     """
     Инициализация локализованного тороидально-полоидального 3D электромагнитного вихря
     с намоткой тороидального узла (p, q) строго через дискретные роторы потенциалов на узлах Yee.
+    Поддерживает две формы огибающей:
+      - envelope_type='spherical': сферическая гауссиана exp(-r^2 / (2 R0^2));
+      - envelope_type='toroidal': кольцевая тороидальная огибающая exp(-[(rho - R0)^2 + z^2] / (2 a^2)),
+        где a = tube_aspect_ratio * R0 (0.10 <= tube_aspect_ratio <= 0.75).
     """
     if radius_fm <= 0.0:
         raise ValueError("Радиус ядра вихря radius_fm должен быть > 0.")
@@ -288,6 +294,10 @@ def init_toroidal_vortex(
         raise ValueError("Числа витков узла должны удовлетворять p_toroidal >= 0, q_poloidal >= 0 и p + q >= 1.")
     if twist_kappa is not None and not (0.0 <= twist_kappa <= 1.0):
         raise ValueError("Параметр зацепления twist_kappa должен быть в интервале [0, 1].")
+    if envelope_type not in ("spherical", "toroidal"):
+        raise ValueError("Параметр envelope_type должен быть 'spherical' или 'toroidal'.")
+    if not (0.10 <= tube_aspect_ratio <= 0.75):
+        raise ValueError("Относительная толщина трубки tube_aspect_ratio должна быть в интервале [0.10, 0.75].")
 
     grid.reset_fields()
 
@@ -300,6 +310,10 @@ def init_toroidal_vortex(
 
     R0 = float(fm_to_m(radius_fm))
     inv_2R2 = 0.5 / (R0 * R0)
+    a_tube = float(tube_aspect_ratio) * R0
+    inv_2a2 = 0.5 / (a_tube * a_tube)
+    is_toroidal_env = envelope_type == "toroidal"
+
     use_legacy_kappa = twist_kappa is not None
     p_weight = 1.0 if use_legacy_kappa else float(p_toroidal)
     kappa_base = (
@@ -316,15 +330,23 @@ def init_toroidal_vortex(
     j_half = j_int + 0.5 * grid.dy
     k_half = k_int + 0.5 * grid.dz
 
-    def _effective_q_weight(dx: np.ndarray, dy: np.ndarray, dz: np.ndarray) -> np.ndarray | float:
-        if use_legacy_kappa:
-            return kappa_base
-        if q_poloidal == 0:
-            return 0.0
+    def _envelope_and_q(dx: np.ndarray, dy: np.ndarray, dz: np.ndarray) -> tuple[np.ndarray, np.ndarray | float]:
         rho = np.sqrt(dx * dx + dy * dy)
+        if is_toroidal_env:
+            d_tube2 = (rho - R0) ** 2 + dz * dz
+            env = np.exp(-d_tube2 * inv_2a2)
+        else:
+            r2 = dx * dx + dy * dy + dz * dz
+            env = np.exp(-r2 * inv_2R2)
+
+        if use_legacy_kappa:
+            return env, kappa_base
+        if q_poloidal == 0:
+            return env, 0.0
         phi = np.arctan2(dy, dx)
         theta = np.arctan2(dz, rho - R0)
-        return float(q_poloidal) * (1.0 + 0.35 * np.cos(p_toroidal * phi - q_poloidal * theta))
+        q_eff = float(q_poloidal) * (1.0 + 0.35 * np.cos(p_toroidal * phi - q_poloidal * theta))
+        return env, q_eff
 
     def _toroidal_poloidal_field(
         x_ax: np.ndarray, y_ax: np.ndarray, z_ax: np.ndarray,
@@ -332,19 +354,16 @@ def init_toroidal_vortex(
         x_az: np.ndarray, y_az: np.ndarray, z_az: np.ndarray,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         dx1, dy1, dz1 = x_ax[:, None, None] - cx, y_ax[None, :, None] - cy, z_ax[None, None, :] - cz
-        r2_1 = dx1 * dx1 + dy1 * dy1 + dz1 * dz1
-        q1 = _effective_q_weight(dx1, dy1, dz1)
-        vx = np.exp(-r2_1 * inv_2R2) * (-p_weight * dy1 + q1 * (dx1 * dz1) / R0)
+        env1, q1 = _envelope_and_q(dx1, dy1, dz1)
+        vx = env1 * (-p_weight * dy1 + q1 * (dx1 * dz1) / R0)
 
         dx2, dy2, dz2 = x_ay[:, None, None] - cx, y_ay[None, :, None] - cy, z_ay[None, None, :] - cz
-        r2_2 = dx2 * dx2 + dy2 * dy2 + dz2 * dz2
-        q2 = _effective_q_weight(dx2, dy2, dz2)
-        vy = np.exp(-r2_2 * inv_2R2) * (p_weight * dx2 + q2 * (dy2 * dz2) / R0)
+        env2, q2 = _envelope_and_q(dx2, dy2, dz2)
+        vy = env2 * (p_weight * dx2 + q2 * (dy2 * dz2) / R0)
 
         dx3, dy3, dz3 = x_az[:, None, None] - cx, y_az[None, :, None] - cy, z_az[None, None, :] - cz
-        r2_3 = dx3 * dx3 + dy3 * dy3 + dz3 * dz3
-        q3 = _effective_q_weight(dx3, dy3, dz3)
-        vz = np.exp(-r2_3 * inv_2R2) * (q3 * (R0 * R0 - dx3 * dx3 - dy3 * dy3) / R0)
+        env3, q3 = _envelope_and_q(dx3, dy3, dz3)
+        vz = env3 * (q3 * (R0 * R0 - dx3 * dx3 - dy3 * dy3) / R0)
 
         return vx, vy, vz
 
@@ -429,5 +448,7 @@ def init_toroidal_vortex(
         "twist_kappa": kappa_base,
         "p_toroidal": int(p_toroidal),
         "q_poloidal": int(q_poloidal),
+        "envelope_type": envelope_type,
+        "tube_aspect_ratio": float(tube_aspect_ratio),
         "A_edges": (Ax, Ay, Az),
     }

@@ -14,6 +14,7 @@ import streamlit as st
 
 from constants import C_LIGHT, CFL_MAX_3D, E_INF
 from constitutive import BornInfeldConstitutive
+from hamiltonian_constitutive import HamiltonianConstitutive
 from diagnostics import (
     _synchronized_energy_density,
     check_grid_resolution_warnings,
@@ -133,29 +134,61 @@ with st.sidebar:
     else:
         sponge_layers = 0
         sponge_gamma_dt = 0.0
+    st.header("3. Конституция среды")
+    model_family = st.radio(
+        "Базовая модель",
+        options=["Hamiltonian u(w) (Stage 4.1)", "Born–Infeld L(F, G) (Stage 2–4)"],
+        index=0,
+    )
 
-    st.header("3. Конституция L(F, G)")
-    const_mode = st.radio(
-        "Режим среды",
-        options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2–4)"],
-        index=1 if scenario in ("Nonlinear standing wave", "3D Toroidal-poloidal vortex") else 0,
-    )
-    linear_limit = const_mode.startswith("Linear")
+    eta = 0.0 if scenario == "3D Toroidal-poloidal vortex" else 1.0
+    delta = 1e-6
+    var_c = scenario in ("Nonlinear standing wave", "3D Toroidal-poloidal vortex")
+    saturation = True
+    alpha = 1.0
 
-    default_eta = 0.0 if scenario == "3D Toroidal-poloidal vortex" else 1.0
-    eta = st.slider(
-        "Параметр двулучепреломления η",
-        min_value=0.0,
-        max_value=2.0,
-        value=default_eta,
-        step=0.05,
-        help="η = 1 — полный классический BI (без двулучепреломления); η = 0 — скалярный BI.",
-    )
-    delta = st.select_slider(
-        "Регуляризатор δ (защита S -> 0)",
-        options=[1e-8, 1e-6, 1e-4, 1e-2],
-        value=1e-6,
-    )
+    if model_family.startswith("Hamiltonian"):
+        var_c = st.checkbox(
+            "Переменная скорость света v(w) < c",
+            value=var_c,
+            help="При выключении строго соответствует линейному вакууму Максвелла (Режим А).",
+        )
+        if var_c:
+            alpha = st.slider(
+                "Коэффициент связи α",
+                min_value=0.05,
+                max_value=5.0,
+                value=1.0,
+                step=0.05,
+                help="Определяет крутизну волновода n(w) и порог насыщения E_sat = E_∞ / √α.",
+            )
+            saturation = st.checkbox(
+                "Предел насыщения поля E_∞",
+                value=True,
+                help="Вкл — режим В с пределом текучести; Выкл — режим Б (степенной закон без потолка).",
+            )
+        linear_limit = not var_c
+    else:
+        const_mode = st.radio(
+            "Режим среды",
+            options=["Linear limit (Stage 0–1)", "Nonlinear Born–Infeld (Stage 2–4)"],
+            index=1 if scenario in ("Nonlinear standing wave", "3D Toroidal-poloidal vortex") else 0,
+        )
+        linear_limit = const_mode.startswith("Linear")
+        eta = st.slider(
+            "Параметр двулучепреломления η",
+            min_value=0.0,
+            max_value=2.0,
+            value=eta,
+            step=0.05,
+            help="η = 1 — полный классический BI (без двулучепреломления); η = 0 — скалярный BI.",
+        )
+        delta = st.select_slider(
+            "Регуляризатор δ (защита S -> 0)",
+            options=[1e-8, 1e-6, 1e-4, 1e-2],
+            value=1e-6,
+        )
+
     bg_beta = 0.0
     if not linear_limit and scenario == "Plane wave packet (1D-envelope)":
         bg_beta = st.slider(
@@ -287,7 +320,19 @@ if init_clicked or run_clicked:
         sponge_layers=sponge_layers,
         sponge_gamma_dt=sponge_gamma_dt,
     )
-    const = BornInfeldConstitutive(eta=eta, delta=delta, linear_limit=linear_limit)
+    if model_family.startswith("Hamiltonian"):
+        const = HamiltonianConstitutive(
+            var_c=var_c,
+            saturation=saturation,
+            alpha=alpha,
+        )
+    else:
+        const = BornInfeldConstitutive(
+            eta=eta,
+            delta=delta,
+            linear_limit=linear_limit,
+        )
+
 
     pol_rad = np.deg2rad(pol_deg)
     waist_fm = waist_cells * grid.dx_fm
@@ -708,13 +753,25 @@ else:
     with tab4:
         if "extrema_end" in res:
             ext = res["extrema_end"]
-            st.caption(
-                f"Экстремумы в interior на финальном шаге: "
-                f"**max |E|/E_∞ = {ext['max_E_ratio']:.4f}**, "
-                f"**max (c|B|)/E_∞ = {ext['max_cB_ratio']:.4f}**, "
-                f"**min S = {ext['min_S']:.4f}**, **max S = {ext['max_S']:.4f}**, "
-                f"начальная спиральность **H_m(0) = {res.get('helicity_0', 0.0):.3e} Тл²·м⁴**."
-            )
+            if ext.get("max_n", 1.0) > 1.0 or "min_v_perp_c" in ext and ext["min_v_perp_c"] < 1.0:
+                st.caption(
+                    f"Экстремумы в interior на финальном шаге: "
+                    f"**max |E|/E_∞ = {ext['max_E_ratio']:.4f}**, "
+                    f"**max (c|B|)/E_∞ = {ext['max_cB_ratio']:.4f}**, "
+                    f"**max n = {ext['max_n']:.4f}**, "
+                    f"**min(v_⊥/c) = {ext['min_v_perp_c']:.4f}**, "
+                    f"**min(v_∥/c) = {ext['min_v_par_c']:.4f}**, "
+                    f"начальная спиральность **H_m(0) = {res.get('helicity_0', 0.0):.3e} Тл²·м⁴**."
+                )
+            else:
+                st.caption(
+                    f"Экстремумы в interior на финальном шаге: "
+                    f"**max |E|/E_∞ = {ext['max_E_ratio']:.4f}**, "
+                    f"**max (c|B|)/E_∞ = {ext['max_cB_ratio']:.4f}**, "
+                    f"**min S = {ext['min_S']:.4f}**, **max S = {ext['max_S']:.4f}**, "
+                    f"начальная спиральность **H_m(0) = {res.get('helicity_0', 0.0):.3e} Тл²·м⁴**."
+                )
+
 
         st.plotly_chart(build_energy_history_figure(res), use_container_width=True)
 

@@ -314,19 +314,17 @@ def effective_core_radius(
 
     return float(np.sqrt(max(r2_mean, 0.0)))
 
-
 def field_extrema_in_interior(
     grid: YeeGrid3D, constitutive: BornInfeldConstitutive
 ) -> dict[str, float]:
     """
-    Экстремумы полей и радикала S в центрах ячеек внутренней рабочей области interior_slice:
+    Экстремумы полей и оптических/упругих параметров среды в центрах ячеек
+    внутренней рабочей области interior_slice:
     - max_E_ratio: max|E| / E_inf
     - max_cB_ratio: max(c|B|) / E_inf
-    - min_S: минимальное значение S (контроль приближения к плато sqrt(delta))
-    - max_S: максимальное значение S (контроль магнитного уплотнения S > 1)
+    - min_S, max_S: экстремумы радикала S (или 1/n(w) для гамильтоновой среды)
+    - max_n, min_v_perp_c, min_v_par_c: показатель преломления и минимальные фазовые скорости
     """
-    from constitutive import compute_invariants
-
     (Ex_c, Ey_c, Ez_c), (Bx_c, By_c, Bz_c) = grid.fields_at_cell_centers()
     sl = grid.interior_slice
 
@@ -336,6 +334,23 @@ def field_extrema_in_interior(
     E_mag = np.sqrt(Ex_i * Ex_i + Ey_i * Ey_i + Ez_i * Ez_i)
     cB_mag = C_LIGHT * np.sqrt(Bx_i * Bx_i + By_i * By_i + Bz_i * Bz_i)
 
+    if hasattr(constitutive, "field_optics_at_centers"):
+        n_c, v_par_c, v_perp_c = constitutive.field_optics_at_centers(grid)
+        max_n = float(np.max(n_c[sl]))
+        min_v_perp_c = float(np.min(v_perp_c[sl]))
+        min_v_par_c = float(np.min(v_par_c[sl]))
+        return {
+            "max_E_ratio": float(np.max(E_mag)) / constitutive.e_inf,
+            "max_cB_ratio": float(np.max(cB_mag)) / constitutive.e_inf,
+            "min_S": 1.0 / max_n,
+            "max_S": 1.0,
+            "max_n": max_n,
+            "min_v_perp_c": min_v_perp_c,
+            "min_v_par_c": min_v_par_c,
+        }
+
+    from constitutive import compute_invariants
+
     F, G = compute_invariants(Ex_i, Ey_i, Ez_i, Bx_i, By_i, Bz_i)
     S = constitutive.compute_S(F, G)
 
@@ -344,6 +359,9 @@ def field_extrema_in_interior(
         "max_cB_ratio": float(np.max(cB_mag)) / constitutive.e_inf,
         "min_S": float(np.min(S)),
         "max_S": float(np.max(S)),
+        "max_n": 1.0,
+        "min_v_perp_c": 1.0,
+        "min_v_par_c": 1.0,
     }
 
 

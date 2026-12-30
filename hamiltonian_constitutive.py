@@ -265,14 +265,17 @@ class HamiltonianConstitutive:
         )
 
         return w_bx, w_by, w_bz
+
     def update_D_from_EB(
         self,
         grid,
         B_sync: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
     ) -> None:
         """
-        Стартовая синхронизация D из заданных E и B: D = eps0 * n(w) * E.
-        Используется при инициализации FDTDMaxwellSolver и в волновых тестах.
+        Стартовая синхронизация полей D и E при инициализации FDTDMaxwellSolver:
+        - Если бездивергентное D^0 уже задано инициализатором (тор, гауссов пакет),
+          сохраняем D^0 без изменений и пересчитываем согласованное E^0 = du/dD.
+        - Если D^0 не задано (плоская/стоячая волна), восстанавливаем D^0 = eps0 * n(w) * E^0.
         """
         if not self.var_c:
             np.multiply(grid.Ex, EPS0, out=grid.Dx)
@@ -280,21 +283,29 @@ class HamiltonianConstitutive:
             np.multiply(grid.Ez, EPS0, out=grid.Dz)
             return
 
-        Bx, By, Bz = (grid.Bx, grid.By, grid.Bz) if B_sync is None else B_sync
+        has_D = bool(np.any(grid.Dx) or np.any(grid.Dy) or np.any(grid.Dz))
+        if has_D:
+            self.invert_D_to_E(grid, B_sync=B_sync)
+            return
 
+        Bx, By, Bz = (grid.Bx, grid.By, grid.Bz) if B_sync is None else B_sync
         Dx = EPS0 * grid.Ex
         Dy = EPS0 * grid.Ey
         Dz = EPS0 * grid.Ez
 
-        for _ in range(15):
+        for _ in range(25):
             w_ex, w_ey, w_ez = self._w_on_each_edge(Dx, Dy, Dz, Bx, By, Bz)
-            Dx = EPS0 * self.refractive_index(w_ex) * grid.Ex
-            Dy = EPS0 * self.refractive_index(w_ey) * grid.Ey
-            Dz = EPS0 * self.refractive_index(w_ez) * grid.Ez
+            n_ex = self.refractive_index(w_ex)
+            n_ey = self.refractive_index(w_ey)
+            n_ez = self.refractive_index(w_ez)
+            Dx = 0.5 * Dx + 0.5 * (EPS0 * n_ex * grid.Ex)
+            Dy = 0.5 * Dy + 0.5 * (EPS0 * n_ey * grid.Ey)
+            Dz = 0.5 * Dz + 0.5 * (EPS0 * n_ez * grid.Ez)
 
         grid.Dx[:] = Dx
         grid.Dy[:] = Dy
         grid.Dz[:] = Dz
+
 
     def update_H_from_EB(
         self,

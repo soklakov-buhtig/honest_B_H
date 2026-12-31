@@ -112,7 +112,10 @@ with st.sidebar:
         value=0.50,
         step=0.05,
     )
-    n_steps = st.slider("Количество шагов по времени", min_value=1, max_value=300, value=10, step=1)
+    n_steps = st.slider(
+        "Количество шагов по времени", min_value=1, max_value=1500, value=300, step=1
+    )
+
 
     if boundary == "sponge":
         max_pad = max(2, grid_n // 4)
@@ -201,17 +204,21 @@ with st.sidebar:
         )
 
     st.header("4. Параметры волны / вихря")
-    amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.35, 0.5, 0.995]
+    if model_family.startswith("Hamiltonian"):
+        amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.35, 0.5, 0.995, 1.5, 2.0, 3.0, 5.0, 10.0]
+    else:
+        amp_options = [1e-8, 1e-6, 1e-4, 0.05, 0.1, 0.2, 0.35, 0.5, 0.995]
     default_amp = (
         0.995
         if scenario == "3D Toroidal-poloidal vortex"
         else (0.1 if scenario == "Nonlinear standing wave" else 1e-6)
     )
     amp_ratio = st.select_slider(
-        "Относительная амплитуда (E₀/E_∞ или cB₀/E_∞)",
+        "Относительная амплитуда (D₀/(ε₀E_∞) или cB₀/E_∞)",
         options=amp_options,
         value=default_amp,
     )
+
 
     p_toroidal = 0
     q_poloidal = 1
